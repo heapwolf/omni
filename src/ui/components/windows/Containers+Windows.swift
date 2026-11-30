@@ -186,7 +186,12 @@ extension GeometryReaderPrimitive {
         // As flexible as its content, as omni's Apple one is (its content is
         // pinned to its edges there): a Responsive around a screen's header
         // is the header's height, not the screen's.
-        WinView.make("GeometryReader", layout: .bin)
+        // Its width, though, is all it's offered, as SwiftUI's is: sized to its
+        // content, a Responsive whose content follows the width (a paragraph it
+        // wraps) measured 0, laid out narrow, and stayed narrow.
+        let native = WinView.make("GeometryReader", layout: .bin)
+        winView(native).hexpand = true
+        return native
     }
 
     @MainActor public func updateNative(_ view: NativeView) {

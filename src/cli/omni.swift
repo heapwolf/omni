@@ -309,24 +309,37 @@ struct Update: ParsableCommand {
                 """)
             throw ExitCode.failure
         }
-        let result = try Shell.exec("/bin/bash", ["\(checkout)/install.sh"],
+        #if os(Windows)
+        // Git's bash, beside the sh Shell uses.
+        let bash = URL(fileURLWithPath: Shell.sh).deletingLastPathComponent().appendingPathComponent("bash.exe").path
+        #else
+        let bash = "/bin/bash"
+        #endif
+        let result = try Shell.exec(bash, ["\(checkout)/install.sh"],
                                     environment: ["OMNI_DIR": checkout], quiet: false)
         if result.status != 0 { throw ExitCode(result.status) }
     }
 
     /// The binary lives at <checkout>/.build/.../omni; walk up to the
-    /// directory holding install.sh and Package.swift.
+    /// directory holding install.sh and Package.swift. On Windows it's built
+    /// outside the checkout, and install.sh's launcher says where in OMNI_DIR.
     static func sourceCheckout() -> String? {
         let fm = FileManager.default
+        func isCheckout(_ dir: URL) -> Bool {
+            fm.fileExists(atPath: dir.appendingPathComponent("install.sh").path)
+                && fm.fileExists(atPath: dir.appendingPathComponent("Package.swift").path)
+        }
+        if let given = ProcessInfo.processInfo.environment["OMNI_DIR"], isCheckout(URL(fileURLWithPath: given)) {
+            return given
+        }
         guard let executable = Bundle.main.executableURL?.resolvingSymlinksInPath() else { return nil }
         var dir = executable.deletingLastPathComponent()
-        while dir.path != "/" {
-            if fm.fileExists(atPath: dir.appendingPathComponent("install.sh").path),
-               fm.fileExists(atPath: dir.appendingPathComponent("Package.swift").path) {
-                return dir.path
-            }
-            dir = dir.deletingLastPathComponent()
+        // Up to the root, which is "/" or, on Windows, a drive's ("C:/").
+        while true {
+            if isCheckout(dir) { return dir.path }
+            let parent = dir.deletingLastPathComponent()
+            if parent.path == dir.path || dir.path == "/" { return nil }
+            dir = parent
         }
-        return nil
     }
 }

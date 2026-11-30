@@ -100,13 +100,17 @@ final class WinEdit: WinControl {
     override func colors(_ hdc: HDC) -> HBRUSH? {
         let text = view?.inheritedForeground ?? (Appearance.current == .dark ? .white : .black)
         SetTextColor(hdc, Win32.rgb(text))
-        let back = boxFill
+        // A plain field takes its colour from whatever it sits in, looked up now:
+        // when it was configured it had no parent yet, and fell back to white.
+        let back = isPlain ? (view.map(WinTextBox.backdrop(of:)) ?? boxFill) : boxFill
         SetBkColor(hdc, Win32.rgb(back))
         return WinControl.brush(for: back)
     }
 
     /// The box's fill, which the edit's background must match.
     var boxFill: Color = WinStyle.textFieldFill
+    /// No box of its own: the edit paints the colour of what's around it.
+    var isPlain = false
 
     func focus() {
         guard let hwnd, GetFocus() != hwnd else { return }
@@ -132,6 +136,7 @@ enum WinTextBox {
         v.hexpand = true
         if multiline { v.vexpand = true }
         let fill = plain ? (v.background ?? .clear) : WinStyle.textFieldFill
+        edit.isPlain = plain
         edit.boxFill = plain ? WinTextBox.backdrop(of: v) : fill
         v.measure = { [weak edit] _ in
             let line = edit?.lineHeight ?? 17

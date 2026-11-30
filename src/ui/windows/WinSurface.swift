@@ -163,10 +163,20 @@ public final class WinSurface {
     var afterLayout: [() -> Void] = []
 
     private func paint() {
-        paintPending = false
+        // Layout first: it can ask for another paint (a GeometryReader told its
+        // new size, as on maximize). Cleared before that, the flag was set again
+        // by it, BeginPaint then validated the invalidation it made, and the
+        // flag stayed set: every later setNeedsDisplay was dropped, and the
+        // window kept stale pixels until Windows itself repainted it.
         layoutIfNeeded()
-        guard let target else { return }
+        paintPending = false
         var ps = PAINTSTRUCT()
+        guard let target else {
+            // Nothing to draw with: still validate, or WM_PAINT comes forever.
+            BeginPaint(hwnd, &ps)
+            EndPaint(hwnd, &ps)
+            return
+        }
         BeginPaint(hwnd, &ps)
         omni_r_begin(target, Float(scale * 96))
         let back = backdrop ?? (Appearance.current == .dark ? Color.rgba(r: 0.12, g: 0.12, b: 0.12, a: 1) : .white)
@@ -311,9 +321,48 @@ public final class WinSurface {
         next?.onHover?(true)
     }
 
+    /// A scroll gesture's axis once it's clear, the movement seen on each axis
+    /// until then, and when its last event came.
+    private var wheelAxisIsHorizontal: Bool?
+    private var wheelPending = (h: 0.0, v: 0.0)
+    private var lastWheelTime: UInt64 = 0
+
     private func wheel(_ delta: Double, horizontal: Bool, at x: Double, _ y: Double) {
+        // One gesture, one axis, as macOS does: a trackpad's swipe down carries
+        // a little sideways too, and a swipe sideways starts with a little down.
+        // Its first events are held until one axis clearly leads (a third of a
+        // notch more than the other), then the gesture keeps to that axis and
+        // what was held is scrolled along it. Events a moment apart are one gesture.
+        let now = GetTickCount64()
+        if now - lastWheelTime > 250 { wheelAxisIsHorizontal = nil; wheelPending = (0, 0) }
+        lastWheelTime = now
+        var delta = delta
+        if wheelAxisIsHorizontal == nil {
+            if horizontal { wheelPending.h += delta } else { wheelPending.v += delta }
+            let lead = abs(wheelPending.h) - abs(wheelPending.v)
+            // A mouse's notch (120) is decided at once; a trackpad's trickle waits.
+            guard abs(lead) >= 40 else { return }
+            wheelAxisIsHorizontal = lead > 0
+            delta = lead > 0 ? wheelPending.h : wheelPending.v
+            wheelPending = (0, 0)
+            if wheelAxisIsHorizontal != horizontal {
+                // This event was the other axis: scroll what was held, on the leader.
+                scrollWheel(delta, horizontal: wheelAxisIsHorizontal!, at: x, y)
+                return
+            }
+        } else if wheelAxisIsHorizontal != horizontal {
+            return
+        }
+        scrollWheel(delta, horizontal: horizontal, at: x, y)
+    }
+
+
+    private func scrollWheel(_ delta: Double, horizontal: Bool, at x: Double, _ y: Double) {
         // A notch is 120: about three lines of body text, as Windows scrolls.
         let points = -delta / 120 * 48
+        // First a scroll view along the wheel's own axis, however far up: a
+        // vertical wheel over a table that scrolls sideways scrolls the page,
+        // not the table's columns.
         var v = hit(x, y)
         while let current = v {
             if let onScrollWheel = current.onScrollWheel {
@@ -321,9 +370,26 @@ public final class WinSurface {
                 return
             }
             if case .scroll(let axis) = current.layout, current.isScrollEnabled {
-                let wantsHorizontal = horizontal || axis == .horizontal
-                if current.scroll(by: wantsHorizontal ? points : 0, wantsHorizontal ? 0 : points) { return }
+                let matches = (axis == .horizontal) == horizontal
+                if matches, current.scroll(by: horizontal ? points : 0, horizontal ? 0 : points) {
+                    return
+                }
             }
+            v = current.parent
+        }
+        // Nothing along its axis around it at all (not merely at its end): a
+        // vertical wheel turns a sideways-only scroller (a strip of cards), as a
+        // mouse with no horizontal wheel needs.
+        guard !horizontal else { return }
+        v = hit(x, y)
+        while let current = v {
+            if case .scroll(.vertical) = current.layout, current.isScrollEnabled { return }
+            v = current.parent
+        }
+        v = hit(x, y)
+        while let current = v {
+            if case .scroll(.horizontal) = current.layout, current.isScrollEnabled,
+               current.scroll(by: points, 0) { return }
             v = current.parent
         }
     }
@@ -490,6 +556,14 @@ public final class WinSurface {
             return nil
         case WM_ACTIVATEAPP:
             AppLifecycle.enter(wParam != 0 ? .foreground : .background)
+            return nil
+        case WM_ACTIVATE where (wParam & 0xFFFF) != WPARAM(WA_INACTIVE):
+            // A sheet leaves the window enabled, so it can still be resized and
+            // moved; activated (its frame clicked), the keys go back to the sheet,
+            // once the click (a drag, perhaps) is done with.
+            if let sheet = sheets.last {
+                DispatchQueue.main.async { MainActor.assumeIsolated { sheet.focus() } }
+            }
             return nil
         case WM_CLOSE:
             if let onClose { onClose(); return 0 }

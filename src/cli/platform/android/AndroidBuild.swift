@@ -2,11 +2,17 @@
 import Foundation
 
 struct Shell {
+    #if os(Windows)
+    static let sh = ProcessInfo.processInfo.environment["OMNI_SH"] ?? "C:/Program Files/Git/usr/bin/sh.exe"
+    #else
+    static let sh = "/bin/sh"
+    #endif
+
     /// Runs a command through the shell and returns its stdout.
     @discardableResult
     static func run(_ command: String) throws -> String {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.executableURL = URL(fileURLWithPath: Shell.sh)
         process.arguments = ["-c", command]
 
         let pipe = Pipe()
@@ -23,7 +29,7 @@ struct Shell {
     @discardableResult
     static func checked(_ command: String, step: String) throws -> String {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.executableURL = URL(fileURLWithPath: Shell.sh)
         process.arguments = ["-c", command]
 
         let errorPath = NSTemporaryDirectory() + "omni-stderr-\(UUID().uuidString)"

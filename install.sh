@@ -15,6 +15,10 @@ set -euo pipefail
 REPO_URL="${OMNI_REPO:-https://github.com/heapwolf/omni.git}"
 BIN_DIR="$HOME/.omni/bin"
 
+# Windows: Git Bash (MSYS2) or Cygwin, with Swift from swift.org's installer.
+windows=0
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) windows=1 ;; esac
+
 say()  { printf '\033[90m●\033[0m %s\n' "$*"; }
 ok()   { printf '\033[32m✓\033[0m %s\n' "$*"; }
 fail() { printf '\033[31m🅧\033[0m %s\n' "$*" >&2; exit 1; }
@@ -23,10 +27,10 @@ fail() { printf '\033[31m🅧\033[0m %s\n' "$*" >&2; exit 1; }
 # through `curl | bash`.
 ask() {
   local answer=""
-  if [ -r /dev/tty ]; then
-    printf '  %s [Y/n]: ' "$1" > /dev/tty
-    read -r answer < /dev/tty || answer="n"
-  else
+  # No terminal at all (an IDE, CI, a pipe on Windows, where /dev/tty exists
+  # but won't open): no.
+  if ! { printf '  %s [Y/n]: ' "$1" > /dev/tty; } 2>/dev/null \
+     || ! { read -r answer < /dev/tty; } 2>/dev/null; then
     answer="n"
   fi
   case "$answer" in ""|y|Y|yes|YES) return 0 ;; *) return 1 ;; esac
@@ -85,20 +89,46 @@ else
 fi
 
 # 4. Build.
-if [ -d .build ]; then say "building omni"; else say "building omni (the first build takes a few minutes)"; fi
-if ! build_log="$(swift build -c release --product omni 2>&1)"; then
+#    On Windows: debug, since Swift 6.4's optimizer crashes on
+#    swift-argument-parser in release; and into a local folder, not the
+#    checkout's .build, which fails on a network drive and, on a checkout
+#    shared with a Mac, would mix with the Mac's build.
+config="${OMNI_BUILD_CONFIG:-release}"
+scratch=()
+exe=omni
+if [ "$windows" = 1 ]; then
+  config="${OMNI_BUILD_CONFIG:-debug}"
+  local_app_data="$(cygpath -u "${LOCALAPPDATA:-$HOME/AppData/Local}")"
+  scratch=(--scratch-path "$(cygpath -m "${OMNI_SCRATCH:-$local_app_data/omni/build}")")
+  exe=omni.exe
+fi
+if [ -d .build ] || [ "$windows" = 1 ]; then say "building omni"; else say "building omni (the first build takes a few minutes)"; fi
+if ! build_log="$(swift build -c "$config" "${scratch[@]}" --product omni 2>&1)"; then
   printf '%s\n' "$build_log" | tail -30 >&2
   fail "swift build failed (above). omni needs Swift 6.0 or newer: $(swift --version 2>&1 | head -1)"
 fi
-binary="$(swift build -c release --product omni --show-bin-path)/omni"
+binary="$(swift build -c "$config" "${scratch[@]}" --product omni --show-bin-path | tr -d '\r')/$exe"
+[ "$windows" = 1 ] && binary="$(cygpath -u "$binary")"
 [ -x "$binary" ] || fail "built, but no binary at $binary"
 
 # 5. Link. ~/.omni/bin goes first on PATH, so a copy someone put in
 #    /usr/local/bin by hand (as the README once said to) can't win.
 mkdir -p "$BIN_DIR"
-ln -sfn "$binary" "$BIN_DIR/omni"
+if [ "$windows" = 1 ]; then
+  # Launchers rather than a link: a symlink on Windows needs Developer Mode
+  # or an admin, and a copy of the .exe couldn't find its checkout to update.
+  # One for Git Bash, one for PowerShell and cmd. OMNI_DIR is the checkout,
+  # for `omni update`: the binary isn't inside it.
+  printf '#!/bin/sh\nOMNI_DIR="%s" exec "%s" "$@"\n' "$PWD" "$binary" > "$BIN_DIR/omni"
+  chmod +x "$BIN_DIR/omni"
+  printf '@echo off\r\nset "OMNI_DIR=%s"\r\n"%s" %%*\r\n' "$(cygpath -w "$PWD")" "$(cygpath -w "$binary")" > "$BIN_DIR/omni.cmd"
+else
+  ln -sfn "$binary" "$BIN_DIR/omni"
+fi
 
 stale="$(command -v omni 2>/dev/null || true)"
+# Windows: ~/.omni/bin goes first on PATH below; nothing elsewhere to repoint.
+[ "$windows" = 1 ] && stale=""
 if [ -n "$stale" ] && [ "$stale" != "$BIN_DIR/omni" ] && [ "$(readlink "$stale" 2>/dev/null || true)" != "$binary" ]; then
   say "an older omni is at $stale"
   if [ -w "$(dirname "$stale")" ]; then
@@ -113,16 +143,36 @@ case "$(basename "${SHELL:-zsh}")" in
   bash) profile="$HOME/.bash_profile" ;;
   *)    profile="$HOME/.zprofile" ;;
 esac
+# Git Bash reads .bash_profile, and $SHELL often isn't set there.
+[ "$windows" = 1 ] && profile="$HOME/.bash_profile"
 on_path=0
 case ":$PATH:" in *":$BIN_DIR:"*) on_path=1 ;; esac
 if ! grep -qs '.omni/bin' "$profile"; then
   printf '\n# omni\n%s\n' "$line" >> "$profile"
   say "added ~/.omni/bin to PATH in $profile"
 fi
+# PowerShell and cmd read the user's Windows PATH, not a bash profile.
+if [ "$windows" = 1 ]; then
+  bin_win="$(cygpath -w "$BIN_DIR")"
+  user_path="$(powershell.exe -NoProfile -Command "[Environment]::GetEnvironmentVariable('Path','User')" | tr -d '\r')"
+  case ";$user_path;" in
+    *";$bin_win;"*) ;;
+    *)
+      if ask "Add $bin_win to your Windows PATH too, for PowerShell and cmd?"; then
+        powershell.exe -NoProfile -Command "[Environment]::SetEnvironmentVariable('Path', '$bin_win;' + [Environment]::GetEnvironmentVariable('Path','User'), 'User')" \
+          && say "added $bin_win to your Windows PATH (new terminals see it)"
+      fi
+      ;;
+  esac
+fi
 
 ok "omni $(git rev-parse --short HEAD) installed at $BIN_DIR/omni"
 if [ "$on_path" = 0 ]; then
   echo "  Open a new terminal window, or run:  $line"
 fi
-echo "  Next: omni doctor -p android --fix   (or ios, ios-simulator, macos)"
+if [ "$windows" = 1 ]; then
+  echo "  Next: omni run -p windows   (in an app's folder)"
+else
+  echo "  Next: omni doctor -p android --fix   (or ios, ios-simulator, macos)"
+fi
 echo "  Update later with: omni update"

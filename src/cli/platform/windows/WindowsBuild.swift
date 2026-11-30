@@ -95,7 +95,7 @@ public struct WindowsBuilder {
             let icoPath = "\(buildDir)/\(target).ico"
             try AppIcon.writeWindowsIco(source: icon, output: icoPath)
 
-            if let rc = try? Shell.run("which llvm-rc 2>/dev/null || which rc 2>/dev/null"), !rc.isEmpty {
+            if let rc = try? Shell.run("p=$(which llvm-rc 2>/dev/null || which rc 2>/dev/null) && cygpath -m \"$p\""), !rc.isEmpty {
                 let rcScript = "\(buildDir)/\(target).rc"
                 try "1 ICON \"\(icoPath)\"".write(toFile: rcScript, atomically: true, encoding: .utf8)
                 let resObj = "\(buildDir)/\(target).res"

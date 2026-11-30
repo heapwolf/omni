@@ -37,6 +37,8 @@ public struct ActionMenu: View {
     public var body: some View {
         #if os(macOS) || os(iOS)
         return ActionMenuNative(items: items, systemImage: systemImage, label: label)
+        #elseif os(Windows)
+        return ActionMenuWindows(items: items, systemImage: systemImage)
         #else
         return ActionMenuInPlace(items: items, systemImage: systemImage)
         #endif
