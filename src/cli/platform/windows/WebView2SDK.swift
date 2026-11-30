@@ -84,18 +84,34 @@ struct WebView2SDK {
 
         Console.info("WebView2 SDK \(Self.version)")
         // -f so an HTML error page is not unzipped as the package; -L for redirects.
-        let curl = try Shell.exec("/usr/bin/curl",
+        let curl = try Shell.exec(Self.tool("curl"),
             ["-fsSL", "--retry", "3", "--retry-delay", "2", "-o", archive, url])
         guard curl.status == 0 else {
             throw WebView2Error.download("curl exited \(curl.status): \(curl.output)")
         }
 
         try fm.createDirectory(atPath: root, withIntermediateDirectories: true)
+        #if os(Windows)
+        // Windows has no unzip; its tar (bsdtar, in System32 since Windows 10) reads zips.
+        let unzip = try Shell.exec(Self.tool("tar"), ["-xf", archive, "-C", root])
+        #else
         let unzip = try Shell.exec("/usr/bin/unzip", ["-q", "-o", archive, "-d", root])
+        #endif
         guard unzip.status == 0 else {
-            throw WebView2Error.download("unzip exited \(unzip.status): \(unzip.output)")
+            throw WebView2Error.download("unpacking exited \(unzip.status): \(unzip.output)")
         }
         try? fm.removeItem(atPath: archive)
+    }
+
+    /// curl or tar: /usr/bin's, or on Windows the ones it ships in System32
+    /// (the SDK is fetched there, building for Windows, where /usr/bin isn't).
+    private static func tool(_ name: String) -> String {
+        #if os(Windows)
+        let system = ProcessInfo.processInfo.environment["SystemRoot"] ?? "C:\\Windows"
+        return "\(system)\\System32\\\(name).exe"
+        #else
+        return "/usr/bin/\(name)"
+        #endif
     }
 }
 

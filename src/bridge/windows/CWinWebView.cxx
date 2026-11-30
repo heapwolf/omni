@@ -211,6 +211,15 @@ void finishSetup(WebHost* host, ICoreWebView2Controller* controller) {
     host->webview->AddScriptToExecuteOnDocumentCreated(OMNI_WEB_SHIM, nullptr);
     attachEventHandlers(host);
 
+    // No status bar: WebView2's own shows a hovered link's URL along the
+    // bottom, which in the sign-in sheet was the redirect with its one-time
+    // code. macOS's and iOS's web views show none either.
+    ICoreWebView2Settings* settings = nullptr;
+    if (SUCCEEDED(host->webview->get_Settings(&settings)) && settings) {
+        settings->put_IsStatusBarEnabled(FALSE);
+        settings->Release();
+    }
+
     RECT bounds;
     GetClientRect(host->hwnd, &bounds);
     controller->put_Bounds(bounds);

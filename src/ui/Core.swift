@@ -512,7 +512,11 @@ public struct EmptyView: OmniStructuralView {
         forget()
     }
 
+    /// Set for it and everything under it when it's unmounted: never rendered again.
+    private(set) var isUnmounted = false
+
     private func notifyUnmount() {
+        isUnmounted = true
         kids.forEach { $0.notifyUnmount() }
         if let owner = nativeOwner, let native { owner.unmountNative(native) }
         nativeOwner = nil
@@ -603,6 +607,12 @@ public struct EmptyView: OmniStructuralView {
     public static func render(_ node: Node) {
         // Re-entrant renders are dropped, not queued: a @Published write from
         // inside body lands back here, and queueing turns a crash into a hang.
+        // An unmounted node is gone: its natives are torn down. renderOutermost
+        // collects what a change asks for before rendering any of it, so one
+        // render (signing out swapped the root's screen) can unmount a node
+        // still waiting its turn (a screen that read the session); rendered,
+        // it updated freed views (on Windows, a crash in WinView.from).
+        guard !node.isUnmounted else { return }
         let identity = ObjectIdentifier(node)
         guard !rendering.contains(identity) else {
             if !warnedAboutReentrancy {
@@ -982,7 +992,7 @@ public struct EmptyView: OmniStructuralView {
                 // input among them that's being typed into would lose focus,
                 // and on iOS the keyboard would go, a second after typing in a
                 // search whose results added or took away a section beside it.
-                #if os(macOS) || os(iOS)
+                #if os(macOS) || os(iOS) || os(Windows)
                 let keptFocus = keepsKids ? KeptFocus.inside(node.native) : nil
                 #endif
                 var remaining = keepsKids ? node.kids : []
@@ -1019,7 +1029,7 @@ public struct EmptyView: OmniStructuralView {
                         #endif
                     }
                 }
-                #if os(macOS) || os(iOS)
+                #if os(macOS) || os(iOS) || os(Windows)
                 keptFocus?.restore()
                 #endif
 

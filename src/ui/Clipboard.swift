@@ -8,6 +8,8 @@ import UIKit
 import AppKit
 #elseif os(Android)
 import CAndroid
+#elseif os(Windows)
+import WinSDK
 #endif
 
 public enum Clipboard {
@@ -20,6 +22,8 @@ public enum Clipboard {
         NSPasteboard.general.setString(text, forType: .string)
         #elseif os(Android)
         omni_jni_copy_text(OmniAndroid.env, text)
+        #elseif os(Windows)
+        WindowsClipboard.copy(text)
         #else
         Omni.log("Clipboard is not supported on this platform yet")
         #endif
@@ -58,8 +62,41 @@ public enum Clipboard {
         guard let text = omni_jni_pasted_text(OmniAndroid.env) else { return nil }
         defer { free(text) }
         return String(cString: text)
+        #elseif os(Windows)
+        return WindowsClipboard.string
         #else
         return nil
         #endif
     }
 }
+
+#if os(Windows)
+/// CF_UNICODETEXT through the Win32 clipboard: a moveable global block of
+/// UTF-16 with its NUL, handed to the clipboard, which then owns it.
+@MainActor
+enum WindowsClipboard {
+    static func copy(_ text: String) {
+        let units = Array(text.utf16) + [0]
+        // A window to own it: opened with none, EmptyClipboard leaves the
+        // clipboard ownerless and SetClipboardData then fails.
+        guard OpenClipboard(WinSurface.main?.hwnd) else { return }
+        defer { CloseClipboard() }
+        EmptyClipboard()
+        let bytes = units.count * MemoryLayout<UInt16>.size
+        guard let block = GlobalAlloc(UINT(GMEM_MOVEABLE), SIZE_T(bytes)) else { return }
+        guard let target = GlobalLock(block) else { GlobalFree(block); return }
+        units.withUnsafeBytes { target.copyMemory(from: $0.baseAddress!, byteCount: bytes) }
+        GlobalUnlock(block)
+        // On success the clipboard owns the block; on failure it's still ours.
+        if SetClipboardData(UINT(CF_UNICODETEXT), block) == nil { GlobalFree(block) }
+    }
+
+    static var string: String? {
+        guard OpenClipboard(nil) else { return nil }
+        defer { CloseClipboard() }
+        guard let data = GetClipboardData(UINT(CF_UNICODETEXT)), let source = GlobalLock(data) else { return nil }
+        defer { GlobalUnlock(data) }
+        return String(decodingCString: source.assumingMemoryBound(to: UInt16.self), as: UTF16.self)
+    }
+}
+#endif
