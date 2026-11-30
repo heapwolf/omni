@@ -159,6 +159,18 @@ public final class WinSurface {
         afterLayout.removeAll()
     }
 
+    /// A whole-window paint once the message loop is back: after a resize has settled.
+    private func repaintAfterResize() {
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                // Not setNeedsDisplay: its flag may already be set by this resize's
+                // own paint request, and the point is a fresh invalidation.
+                InvalidateRect(self.hwnd, nil, false)
+            }
+        }
+    }
+
     /// Run once after the next layout: GeometryReader's sizes, scroll positions.
     var afterLayout: [() -> Void] = []
 
@@ -438,7 +450,15 @@ public final class WinSurface {
             layoutIfNeeded()
             UpdateWindow(hwnd)
             sheets.forEach { $0.resize() }
+            // And once more after Windows has applied the size: a frame presented
+            // inside WM_SIZE can be dropped (seen with NVIDIA on maximize and edge
+            // resizes), and with nothing left invalid the window kept the old
+            // frame until a click changed something.
+            repaintAfterResize()
             return 0
+        case WM_EXITSIZEMOVE:
+            repaintAfterResize()
+            return nil
         case WM_MOVE:
             sheets.forEach { $0.resize() }
             return nil
