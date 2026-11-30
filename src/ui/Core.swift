@@ -11,6 +11,7 @@ import Foundation
     public typealias NativeFont = NSFont; public typealias NativeColor = NSColor
 #elseif os(iOS)
     import UIKit
+    import UserNotifications
     public typealias NativeView = UIView; public typealias NativeStack = UIStackView
     public typealias NativeButton = UIButton; public typealias NativeControl = UIControl
     public typealias NativeRect = CGRect; public typealias NativeApp = UIApplication
@@ -1452,8 +1453,10 @@ public extension App {
         static var config: WindowConfig?
 
         func application(_ a: UIApplication, didFinishLaunchingWithOptions o: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+            // Before launch ends, to hear the notification tap that launched the app (RemoteNotifications).
+            UNUserNotificationCenter.current().delegate = RemoteNotifications.Center.shared
             // The window comes with the scene: OmniSceneDelegate, below.
-            true
+            return true
         }
 
         /// The scene lifecycle, which iOS 27 requires of every app. Declared in

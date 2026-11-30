@@ -2007,6 +2007,47 @@ char* omni_jni_attest_token(const char *requestHash) {
     return result;
 }
 
+// Weak: in OmniPush, which an app may not link. Without it NULL, and a push is dropped here.
+extern void omni_push_dispatch(int kind, const char* json) __attribute__((weak));
+
+/// OmniPush (src/ui/android/OmniPush.java): a push while the app's open (kind 0) or a tap (1).
+JNIEXPORT void JNICALL Java_com_omni_OmniEventBridge_dispatchPush(JNIEnv *env, jclass clazz, jint kind, jstring json) {
+    if (!omni_push_dispatch || !json) return;
+    const char *chars = (*env)->GetStringUTFChars(env, json, NULL);
+    if (!chars) return;
+    omni_push_dispatch((int)kind, chars);
+    (*env)->ReleaseStringUTFChars(env, json, chars);
+}
+
+/// OmniPush.set(activity, what, value): "listen" or "badge". On the main thread.
+void omni_jni_push_set(const char *what, int value) {
+    JNIEnv *env = omni_get_env();
+    if (!env || !global_activity) return;
+    jclass activityClass = (*env)->GetObjectClass(env, global_activity);
+    jmethodID getLoader = (*env)->GetMethodID(env, activityClass, "getClassLoader", "()Ljava/lang/ClassLoader;");
+    jobject loader = getLoader ? (*env)->CallObjectMethod(env, global_activity, getLoader) : NULL;
+    omni_jni_clear_pending(env);
+    jclass loaderClass = loader ? (*env)->GetObjectClass(env, loader) : NULL;
+    jmethodID loadClass = loaderClass
+        ? (*env)->GetMethodID(env, loaderClass, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;") : NULL;
+    jstring name = (*env)->NewStringUTF(env, "com.omni.OmniPush");
+    jclass clazz = loadClass ? (jclass)(*env)->CallObjectMethod(env, loader, loadClass, name) : NULL;
+    omni_jni_clear_pending(env);
+    jmethodID set = clazz ? (*env)->GetStaticMethodID(env, clazz, "set", "(Landroid/app/Activity;Ljava/lang/String;I)V") : NULL;
+    omni_jni_clear_pending(env);
+    if (set) {
+        jstring key = (*env)->NewStringUTF(env, what);
+        (*env)->CallStaticVoidMethod(env, clazz, set, global_activity, key, (jint)value);
+        omni_jni_clear_pending(env);
+        (*env)->DeleteLocalRef(env, key);
+    }
+    (*env)->DeleteLocalRef(env, name);
+    if (clazz) (*env)->DeleteLocalRef(env, clazz);
+    if (loaderClass) (*env)->DeleteLocalRef(env, loaderClass);
+    if (loader) (*env)->DeleteLocalRef(env, loader);
+    (*env)->DeleteLocalRef(env, activityClass);
+}
+
 /// OmniPush's token (src/ui/android/OmniPush.java): "token:<token>", "denied", "not-asked", or
 /// "unavailable:<why>"; NULL without an activity. Blocks: called off the main thread.
 char* omni_jni_push_token(int prompting) {

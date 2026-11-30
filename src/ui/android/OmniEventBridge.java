@@ -102,9 +102,20 @@ public class OmniEventBridge {
     /// Called from MainActivity's onCreate and onNewIntent. An intent with no data
     /// is an ordinary launch.
     public static void deliverIntent(Intent intent) {
-        if (intent == null || intent.getData() == null) return;
+        if (intent == null) return;
+        // A notification's tap (OmniPush.show): its push, once.
+        String push = intent.getStringExtra(OmniPush.EXTRA);
+        if (push != null) {
+            intent.removeExtra(OmniPush.EXTRA);
+            dispatchPush(1, push);
+        }
+        if (intent.getData() == null) return;
         dispatchDeepLink(intent.getData().toString());
     }
+
+    /// OmniPush: `kind` 0, a push while the app's open and listening; 1, a notification tapped.
+    /// `json` its data.
+    public static native void dispatchPush(int kind, String json);
 
     /// AppLifecycle: MainActivity's onStart (true) and onStop (false).
     public static native void dispatchLifecycle(boolean foreground);

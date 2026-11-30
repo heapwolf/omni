@@ -229,5 +229,6 @@ uint8_t* omni_jni_approval_key_sign(const char *tag, const uint8_t *message, int
 /// thread of its own, which this attaches to the VM and detaches again.
 char*    omni_jni_attest_token(const char *requestHash);
 char*    omni_jni_push_token(int prompting);
+void     omni_jni_push_set(const char *what, int value);
 
 #endif // OMNI_JNIBRIDGE_H

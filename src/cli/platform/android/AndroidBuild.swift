@@ -1798,12 +1798,14 @@ public struct AndroidBuilder {
             protected void onStart() {
                 super.onStart();
                 com.omni.OmniEventBridge.dispatchLifecycle(true);
+                com.omni.OmniPush.foreground = true;
             }
 
             @Override
             protected void onStop() {
                 super.onStop();
                 com.omni.OmniEventBridge.dispatchLifecycle(false);
+                com.omni.OmniPush.foreground = false;
             }
 
             // Every touch passes here first, whatever view it lands on: what

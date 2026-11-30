@@ -51,7 +51,9 @@ import java.util.concurrent.TimeUnit;
 /// 3. Delivery: Receiver, which only Play services can reach (the manifest's
 ///    com.google.android.c2dm.permission.SEND, a permission only it holds). The server sends data
 ///    only, a title and a body, so Play services never shows anything itself: Receiver shows it,
-///    and a tap opens the app.
+///    and a tap opens the app with the push's data (OmniEventBridge.deliverIntent hands it to
+///    Swift). While the app is open and listening (OmniPush's onReceive), Receiver hands it to the
+///    app instead.
 ///
 /// The project's ids come from omni.json's `push`, as manifest meta-data. Without them, or without
 /// Play services, there's no token, and nothing else changes.
@@ -71,6 +73,13 @@ public final class OmniPush {
     static final String INSTALLATIONS_SDK = "a:18.0.0";
     static final String MESSAGING_CLIENT = "fcm-26.0.2";
     static final long WAIT_SECONDS = 30;
+
+    /// The intent extra a notification's tap carries its push in, as JSON.
+    static final String EXTRA = "omni.push";
+    /// The app's: Swift listens for pushes while open (Push.onReceive).
+    static volatile boolean listening;
+    /// MainActivity's onStart and onStop.
+    public static volatile boolean foreground;
 
     private static volatile CountDownLatch permissionAnswer;
     private static volatile boolean permissionGranted;
@@ -96,6 +105,17 @@ public final class OmniPush {
             return "token:" + register(context, config, gms, installation[0], installation[1]);
         } catch (Throwable error) {
             return "unavailable:" + error.getClass().getSimpleName() + ": " + error.getMessage();
+        }
+    }
+
+    /// From Swift (JNIBridge.c's omni_jni_push_set): "listen", whether the app takes pushes while
+    /// open; "badge", the count, of which Android draws only what's showing, so 0 takes those away.
+    public static void set(Activity activity, String what, int value) {
+        if ("listen".equals(what)) {
+            listening = value != 0;
+        } else if ("badge".equals(what) && value == 0) {
+            NotificationManager manager = activity.getSystemService(NotificationManager.class);
+            if (manager != null) manager.cancelAll();
         }
     }
 
@@ -305,24 +325,43 @@ public final class OmniPush {
                 String type = extras == null ? null : extras.getString("message_type");
                 if (extras != null && (type == null || "gcm".equals(type))) {
                     String title = extras.getString("title"), body = extras.getString("body");
-                    if (title != null || body != null) show(context, title, body, extras.getString("google.message_id"));
+                    String push = json(extras);
+                    if (listening && foreground) OmniEventBridge.dispatchPush(0, push);
+                    else if (title != null || body != null) show(context, title, body, extras.getString("google.message_id"), push);
                 }
             }
             if (isOrderedBroadcast()) setResultCode(Activity.RESULT_OK);
         }
     }
 
-    /// A notification that opens the app.
-    static void show(Context context, String title, String body, String id) {
+    /// The push's data, as Swift reads it: its string values, without Play services' own.
+    static String json(Bundle extras) {
+        JSONObject data = new JSONObject();
+        for (String key : extras.keySet()) {
+            if (key.startsWith("google.") || key.startsWith("gcm.") || key.equals("from") || key.equals("message_type")
+                    || key.equals("collapse_key")) continue;
+            Object value = extras.get(key);
+            if (value instanceof String) {
+                try { data.put(key, value); } catch (org.json.JSONException ignored) {}
+            }
+        }
+        return data.toString();
+    }
+
+    /// A notification whose tap opens the app with `push`.
+    static void show(Context context, String title, String body, String id, String push) {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager == null || !manager.areNotificationsEnabled()) return;
         if (manager.getNotificationChannel(CHANNEL) == null) {
             manager.createNotificationChannel(new NotificationChannel(CHANNEL, channelName(context),
                     NotificationManager.IMPORTANCE_HIGH));
         }
+        int tag = id != null ? id.hashCode() : (int) System.currentTimeMillis();
         Intent open = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
+        if (open != null) open.putExtra(EXTRA, push);
+        // Its own request code: each notification's tap keeps its own push.
         PendingIntent tap = open == null ? null
-                : PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+                : PendingIntent.getActivity(context, tag, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         Notification notification = new Notification.Builder(context, CHANNEL)
                 .setSmallIcon(context.getApplicationInfo().icon)
                 .setContentTitle(title)
@@ -331,7 +370,7 @@ public final class OmniPush {
                 .setAutoCancel(true)
                 .setContentIntent(tap)
                 .build();
-        manager.notify(id != null ? id.hashCode() : (int) System.currentTimeMillis(), notification);
+        manager.notify(tag, notification);
     }
 
     private static String channelName(Context context) {
