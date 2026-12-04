@@ -525,6 +525,15 @@ void omni_jni_attach_focus_change(JNIEnv *env, jobject view, void* swift_ptr) {
     (*env)->DeleteLocalRef(env, bridgeClass);
 }
 
+void omni_jni_detach_focus_change(JNIEnv *env, jobject view) {
+    jclass bridgeClass = omni_jni_app_class(env, "com/omni/OmniEventBridge");
+    if (!bridgeClass) return;
+    jmethodID m = (*env)->GetStaticMethodID(env, bridgeClass, "detachFocusChange", "(Landroid/view/View;)V");
+    if (m) (*env)->CallStaticVoidMethod(env, bridgeClass, m, view);
+    omni_jni_clear_pending(env);
+    (*env)->DeleteLocalRef(env, bridgeClass);
+}
+
 void omni_jni_focus_field(JNIEnv *env, jobject view, int focus) {
     jclass bridgeClass = omni_jni_app_class(env, "com/omni/OmniEventBridge");
     if (!bridgeClass) return;

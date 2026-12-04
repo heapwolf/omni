@@ -249,6 +249,12 @@ public class OmniEventBridge {
         view.setOnFocusChangeListener((v, hasFocus) -> dispatchBool(ptr, hasFocus));
     }
 
+    /// The listener let go before Swift frees the handler it points at: a field that left the screen
+    /// still gets focus events (the posted requestFocus, a clearFocus on removal) and dispatched into freed memory.
+    public static void detachFocusChange(View view) {
+        view.setOnFocusChangeListener(null);
+    }
+
     /// .focused set from Swift: the field takes focus and the keyboard, or gives both up.
     public static void focusField(final View view, boolean focus) {
         android.view.inputmethod.InputMethodManager keyboard =
@@ -256,6 +262,7 @@ public class OmniEventBridge {
                 .getSystemService(Context.INPUT_METHOD_SERVICE);
         if (focus) {
             view.post(() -> {
+                if (!view.isAttachedToWindow()) return;   // the field left the screen before this ran
                 view.requestFocus();
                 if (keyboard != null) keyboard.showSoftInput(view, 0);
             });
