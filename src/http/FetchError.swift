@@ -14,11 +14,18 @@ public enum FetchError: Error, Sendable, Equatable {
     case redirectNotAllowed(to: String)
     /// The body was already read. Bodies are consumed once.
     case bodyAlreadyConsumed
+    /// Refused before anything was sent: cleartext HTTP where it is not allowed
+    /// (any in a release build), or a redirect from https to http.
+    case insecureURL(String)
+    /// The body, or one server-sent event, passed its limit (RequestInit's
+    /// maxBodyBytes; ServerSentEventParser's maxEventBytes), and was dropped.
+    case responseTooLarge(limit: Int)
 
     public var isRetryable: Bool {
         switch self {
         case .network, .timedOut: return true
-        case .aborted, .invalidArgument, .redirectNotAllowed, .bodyAlreadyConsumed: return false
+        case .aborted, .invalidArgument, .redirectNotAllowed, .bodyAlreadyConsumed,
+             .insecureURL, .responseTooLarge: return false
         }
     }
 }

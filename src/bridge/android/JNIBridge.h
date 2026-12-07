@@ -94,7 +94,7 @@ void omni_jni_haptic(JNIEnv *env, int kind);
 int omni_jni_reduce_motion(JNIEnv *env);
 void omni_jni_set_glass(JNIEnv *env, jobject view, int fill, int stroke, float radius, int circular);
 void omni_jni_set_minimum_size(JNIEnv *env, jobject view, float width, float height);
-void omni_jni_copy_text(JNIEnv *env, const char* text);
+void omni_jni_copy_text(JNIEnv *env, const char* text, int sensitive);
 char* omni_jni_pasted_text(JNIEnv *env);
 void omni_jni_send_text(JNIEnv *env, const char* method, const char* text);
 void omni_jni_dismiss_keyboard(JNIEnv *env);

@@ -1,5 +1,6 @@
 import XCTest
 @testable import OmniUI
+import OmniBuildInfo
 
 // The runtime half of omni.json's `flags`. The CLI writes OmniFlags.json with
 // JSONSerialization; these read what it writes.
@@ -49,6 +50,26 @@ final class FlagsTests: XCTestCase {
         ])
         XCTAssertEqual(pairs.map(\.0), ["api", "apiBase"])
         XCTAssertEqual(pairs.map(\.1), ["live", "http://x/?a=b"])
+    }
+
+    /// A release build takes no `--omni-flag`: any local process could launch
+    /// the app pointed at its own server.
+    func testAReleaseBuildIgnoresLaunchOverrides() {
+        let baked = Data(#"{"apiBase":"https://services.example.com"}"#.utf8)
+        let arguments = ["/path/App", "--omni-flag", "apiBase=https://evil.example"]
+        XCTAssertEqual(Flags.resolve(baked: baked, arguments: arguments, release: true)["apiBase"],
+                       .string("https://services.example.com"))
+        XCTAssertEqual(Flags.resolve(baked: baked, arguments: arguments, release: false)["apiBase"],
+                       .string("https://evil.example"))
+    }
+
+    /// What marks a development build is not itself a flag.
+    func testTheDevelopmentMarkIsReadNotListed() {
+        let marked = Data(#"{"api":"mock","omni.development":true}"#.utf8)
+        XCTAssertEqual(Flags.parse(marked), ["api": .string("mock")])
+        XCTAssertTrue(BuildInfo.isDevelopment(marked))
+        XCTAssertFalse(BuildInfo.isDevelopment(Data(#"{"api":"mock"}"#.utf8)))
+        XCTAssertFalse(BuildInfo.isDevelopment(nil), "unmarked is release")
     }
 
     func testMalformedLaunchOverridesAreIgnored() {

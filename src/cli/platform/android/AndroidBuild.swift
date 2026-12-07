@@ -243,8 +243,18 @@ struct AndroidToolchain {
         FileHandle.standardOutput.write(Data("\n".utf8))
     }
 
+    /// Fetches only URLs pinned in ToolchainLock, and checks the hash after
+    /// downloading and again each time a cached copy is reused.
     func download(_ url: String, to destination: String, label: String) throws {
-        if fm.fileExists(atPath: destination) { return }
+        guard ToolchainLock.sha256[url] != nil else {
+            throw AndroidError.failed("downloading \(label)", "\(url) has no SHA-256 in ToolchainLock.swift")
+        }
+        if fm.fileExists(atPath: destination) {
+            if let problem = ToolchainLock.rejection(of: destination, from: url) {
+                throw AndroidError.failed("checking \(label)", problem)
+            }
+            return
+        }
         try fm.createDirectory(atPath: (destination as NSString).deletingLastPathComponent,
                                withIntermediateDirectories: true)
 
@@ -275,6 +285,9 @@ struct AndroidToolchain {
                 ? "curl exited with status \(curl.terminationStatus)" : detail)
         }
 
+        if let problem = ToolchainLock.rejection(of: partial, from: url) {
+            throw AndroidError.failed("checking \(label)", problem)
+        }
         try fm.moveItem(atPath: partial, toPath: destination)
     }
 
@@ -282,6 +295,9 @@ struct AndroidToolchain {
         try fm.createDirectory(atPath: directory, withIntermediateDirectories: true)
         _ = try Shell.exec("/usr/bin/unzip", ["-q", "-o", archive, "-d", directory])
     }
+
+    /// The platform-tools omni downloads; pinned in ToolchainLock.
+    static let platformToolsVersion = "37.0.3"
 
     /// adb, downloaded if the host has none.
     func adb() throws -> String {
@@ -293,9 +309,10 @@ struct AndroidToolchain {
             return onPath
         }
 
-        let archive = "\(root)/platform-tools.zip"
-        try download("https://dl.google.com/android/repository/platform-tools-latest-\(osSlug).zip",
-                     to: archive, label: "platform-tools")
+        let version = Self.platformToolsVersion
+        let archive = "\(root)/platform-tools-\(version).zip"
+        try download("https://dl.google.com/android/repository/platform-tools_r\(version)-\(osSlug).zip",
+                     to: archive, label: "platform-tools \(version)")
         try unzip(archive, into: root)
         _ = try? Shell.exec("/bin/chmod", ["+x", cached])
 
@@ -310,7 +327,7 @@ struct AndroidToolchain {
         let dir = "\(root)/build-tools/\(buildToolsVersion)"
         if fm.fileExists(atPath: "\(dir)/aapt2") { return dir }
 
-        let archive = "\(root)/build-tools.zip"
+        let archive = "\(root)/build-tools-\(buildToolsVersion).zip"
         try download("https://dl.google.com/android/repository/build-tools_r36_\(buildToolsSlug).zip",
                      to: archive, label: "build-tools \(buildToolsVersion)")
         try unzip(archive, into: "\(root)/build-tools-staging")
@@ -409,8 +426,8 @@ struct AndroidToolchain {
         }
 
         let archive = "\(root)/ndk-\(version).zip"
-        try download("https://dl.google.com/android/repository/android-ndk-\(version)-\(osSlug).zip",
-                     to: archive, label: "Android NDK \(version) (~700MB)")
+        let url = "https://dl.google.com/android/repository/android-ndk-\(version)-\(osSlug).zip"
+        try download(url, to: archive, label: "Android NDK \(version) (~700MB)")
         try unzip(archive, into: root)
 
         guard fm.fileExists(atPath: "\(installed)/source.properties") else {
@@ -418,7 +435,8 @@ struct AndroidToolchain {
                 Could not install the Android NDK automatically.
                 Download it and point ANDROID_NDK_HOME at it:
 
-                  curl -fsSLO https://dl.google.com/android/repository/android-ndk-\(version)-\(osSlug).zip
+                  curl -fsSLO \(url)
+                  shasum -a 256 android-ndk-\(version)-\(osSlug).zip   # should be \(ToolchainLock.sha256[url] ?? "")
                   unzip -q android-ndk-\(version)-\(osSlug).zip -d ~/.omni/toolchain
                   export ANDROID_NDK_HOME=~/.omni/toolchain/android-ndk-\(version)
                 """)
@@ -512,12 +530,17 @@ struct AndroidToolchain {
         return nil
     }
 
+    /// The Temurin release omni downloads; pinned in ToolchainLock.
+    static let jdkRelease = "jdk-21.0.13.1+2"
+
     /// Temurin 21 from Adoptium into the toolchain directory.
     private func installJDK() throws -> String {
-        let url = "https://api.adoptium.net/v3/binary/latest/21/ga/"
+        let release = Self.jdkRelease
+        let url = "https://api.adoptium.net/v3/binary/version/"
+            + "\(release.replacingOccurrences(of: "+", with: "%2B"))/"
             + "\(adoptiumOS)/\(adoptiumArch)/jdk/hotspot/normal/eclipse"
-        let archive = "\(root)/temurin21.tar.gz"
-        try download(url, to: archive, label: "Temurin JDK 21")
+        let archive = "\(root)/temurin-\(release).tar.gz"
+        try download(url, to: archive, label: "Temurin \(release)")
 
         let extract = try Shell.exec("/usr/bin/tar", ["xzf", archive, "-C", root])
         guard extract.status == 0 else {
@@ -582,20 +605,9 @@ struct AndroidToolchain {
         return swiftOrgCandidates().first(where: isSwiftOrg)
     }
 
-    /// The newest Swift release swift.org publishes an Android SDK for.
-    func latestSwiftWithAndroidSDK() -> String? {
-        guard let releases = try? Shell.exec("/usr/bin/curl",
-                ["-fsSL", "https://www.swift.org/api/v1/install/releases.json"]),
-              releases.status == 0,
-              let data = releases.output.data(using: .utf8),
-              let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]]
-        else { return nil }
-        return list
-            .filter { (($0["platforms"] as? [[String: Any]]) ?? [])
-                .contains { $0["platform"] as? String == "android-sdk" } }
-            .compactMap { $0["name"] as? String }
-            .max { $0.compare($1, options: .numeric) == .orderedAscending }
-    }
+    /// The swift.org release omni installs when there's none: one with an
+    /// Android SDK, pinned in ToolchainLock.
+    static let swiftOrgVersion = "6.4.3"
 
     #if os(macOS)
     /// Installs swift.org's toolchain package for this user only:
@@ -607,6 +619,18 @@ struct AndroidToolchain {
         let url = "https://download.swift.org/swift-\(version)-release/xcode/\(name)/\(name)-osx.pkg"
         let pkg = "\(root)/\(name)-osx.pkg"
         try download(url, to: pkg, label: "Swift \(version) toolchain")
+
+        // The hash pins the file; the signature says it's swift.org's, as Apple knows it.
+        let signature = try Shell.exec("/usr/sbin/pkgutil", ["--check-signature", pkg])
+        guard signature.status == 0,
+              signature.output.contains("Status: signed by a developer certificate issued by Apple"),
+              signature.output.contains("1. \(ToolchainLock.swiftPackageSigner)") else {
+            try? fm.removeItem(atPath: pkg)
+            throw AndroidError.failed("checking the Swift \(version) package's signature", """
+                expected a valid signature by \(ToolchainLock.swiftPackageSigner); pkgutil said:
+                \(signature.output)
+                """)
+        }
 
         let install = try Shell.exec("/usr/sbin/installer",
                                      ["-pkg", pkg, "-target", "CurrentUserHomeDirectory"])
@@ -746,25 +770,6 @@ struct AndroidToolchain {
         return fm.fileExists(atPath: path) ? path : nil
     }
 
-    /// Checksum from swift.org, so any release can be installed.
-    private func publishedChecksum(for version: String) -> String? {
-        guard let releases = try? Shell.exec("/usr/bin/curl",
-                ["-fsSL", "https://www.swift.org/api/v1/install/releases.json"]),
-              releases.status == 0,
-              let data = releases.output.data(using: .utf8),
-              let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]]
-        else { return nil }
-
-        for release in list where release["name"] as? String == version {
-            for platform in (release["platforms"] as? [[String: Any]]) ?? [] {
-                if platform["platform"] as? String == "android-sdk" {
-                    return platform["checksum"] as? String
-                }
-            }
-        }
-        return nil
-    }
-
     /// SDK and compiler versions must match exactly.
     @discardableResult
     func ensureSwiftAndroidSDK() throws -> String {
@@ -782,10 +787,12 @@ struct AndroidToolchain {
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { $0.lowercased().contains("android") }
 
-        guard let checksum = publishedChecksum(for: version) else {
+        guard let checksum = ToolchainLock.swiftAndroidSDK[version] else {
             throw AndroidError.missing("""
-                No Swift SDK for Android matching your toolchain (Swift \(version)),
-                and swift.org lists no bundle for that version.
+                No Swift SDK for Android matching your toolchain (Swift \(version)):
+                ToolchainLock.swift pins no checksum for that version, so it isn't installed.
+                Add it there (how is in its comment), or use a pinned version:
+                \(ToolchainLock.swiftAndroidSDK.keys.sorted().joined(separator: ", ")).
 
                 \(stale.isEmpty ? "" : "Installed but mismatched: \(stale.joined(separator: ", "))\n")
                 The SDK version must equal the compiler version. Either install a
@@ -1392,6 +1399,9 @@ public struct AndroidBuilder {
               ? "No icon.png — using the placeholder"
               : "Generating app icon...")
         try AppIcon.writeAndroidMipmaps(source: icon, into: resDir)
+        try fm.createDirectory(atPath: "\(resDir)/xml", withIntermediateDirectories: true)
+        try Self.dataExtractionRules.write(toFile: "\(resDir)/xml/omni_data_extraction_rules.xml",
+                                           atomically: true, encoding: .utf8)
 
         // classes -> dex.
         let classFiles = (fm.enumerator(atPath: "\(stage)/classes")?
@@ -1717,6 +1727,12 @@ public struct AndroidBuilder {
         let buildAttrs = release == nil
             ? "\n                         android:debuggable=\"true\"\n                         android:usesCleartextTraffic=\"true\""
             : "\n                         android:usesCleartextTraffic=\"false\""
+        // Nothing the app keeps (cached responses, push's installation) goes to
+        // Google's backup or a new phone: allowBackup and fullBackupContent up to API 30;
+        // dataExtractionRules from 31, where allowBackup no longer stops a device transfer.
+        let backupAttrs = ["android:allowBackup=\"false\"", "android:fullBackupContent=\"false\"",
+                           "android:dataExtractionRules=\"@xml/omni_data_extraction_rules\""]
+            .map { "\n                         " + $0 }.joined()
         return """
         <?xml version="1.0" encoding="utf-8"?>
         <manifest xmlns:android="http://schemas.android.com/apk/res/android"
@@ -1738,7 +1754,7 @@ public struct AndroidBuilder {
 
             <application android:label="\(appName(product: product))"
                          android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar"
-                         android:extractNativeLibs="false"\(buildAttrs)\(iconAttr)>
+                         android:extractNativeLibs="false"\(buildAttrs)\(backupAttrs)\(iconAttr)>
                 <!-- configChanges: rotating, resizing, a keyboard coming and going, dark mode,
                      or the display size or font size changing keeps the activity. Recreating
                      it would start the engine again; omni lays the root out at the new size
@@ -1764,6 +1780,36 @@ public struct AndroidBuilder {
         """
     }
 
+    /// omni.json's secureScreen: the window kept out of screenshots, before it shows anything.
+    private func secureScreen() -> String {
+        guard OmniManifest.load(from: path).secureScreen == true else { return "" }
+        return """
+
+                    // omni.json's secureScreen; a debuggable build stays capturable.
+                    com.omni.OmniEventBridge.secureScreen(this);
+            """
+    }
+
+    /// Exclude-everything backup rules, for dataExtractionRules (API 31+): neither Google's
+    /// backup nor a device-to-device transfer takes any of the app's files.
+    static let dataExtractionRules: String = {
+        let domains = ["root", "file", "database", "sharedpref", "external",
+                       "device_root", "device_file", "device_database", "device_sharedpref"]
+        let excludes = domains.map { "        <exclude domain=\"\($0)\" path=\".\" />" }.joined(separator: "\n")
+        return """
+            <?xml version="1.0" encoding="utf-8"?>
+            <data-extraction-rules>
+                <cloud-backup>
+            \(excludes)
+                </cloud-backup>
+                <device-transfer>
+            \(excludes)
+                </device-transfer>
+            </data-extraction-rules>
+
+            """
+    }()
+
     private func mainActivity(product: String) -> String {
         """
         package \(packageName(for: product));
@@ -1784,13 +1830,13 @@ public struct AndroidBuilder {
 
             @Override
             protected void onCreate(Bundle savedInstanceState) {
-                super.onCreate(savedInstanceState);
+                super.onCreate(savedInstanceState);\(secureScreen())
                 // The app's fonts, before the first render lays text out.
                 com.omni.OmniEventBridge.registerBundledFonts(this);
                 startSwiftEngine(this);
                 // The launch intent, for a cold start. DeepLink holds it until the app's
                 // handler is installed.
-                com.omni.OmniEventBridge.deliverIntent(getIntent());
+                com.omni.OmniEventBridge.deliverIntent(this, getIntent());
             }
 
             // AppLifecycle: stopped is in the background, whatever stopped it.
@@ -1825,7 +1871,7 @@ public struct AndroidBuilder {
             protected void onNewIntent(Intent intent) {
                 super.onNewIntent(intent);
                 setIntent(intent);
-                com.omni.OmniEventBridge.deliverIntent(intent);
+                com.omni.OmniEventBridge.deliverIntent(this, intent);
             }
 
             // OmniCamera's permission and capture/pick results. Per-Activity overrides,

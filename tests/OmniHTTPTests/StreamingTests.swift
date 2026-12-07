@@ -6,30 +6,44 @@ import Network
 #endif
 
 final class ServerSentEventParserTests: XCTestCase {
-    func testAnEventEndsAtABlankLine() {
+    func testAnEventEndsAtABlankLine() throws {
         var parser = ServerSentEventParser()
-        XCTAssertEqual(parser.feed(Data("data: hello\n".utf8)), [])
-        XCTAssertEqual(parser.feed(Data("\n".utf8)), [ServerSentEvent(data: "hello")])
+        XCTAssertEqual(try parser.feed(Data("data: hello\n".utf8)), [])
+        XCTAssertEqual(try parser.feed(Data("\n".utf8)), [ServerSentEvent(data: "hello")])
     }
 
-    func testFieldsLinesAndComments() {
+    func testFieldsLinesAndComments() throws {
         var parser = ServerSentEventParser()
-        let events = parser.feed(Data(": a comment\nevent: notification_unread_update\nid: 7\ndata: {\"a\":1}\ndata: second\n\n".utf8))
+        let events = try parser.feed(Data(": a comment\nevent: notification_unread_update\nid: 7\ndata: {\"a\":1}\ndata: second\n\n".utf8))
         XCTAssertEqual(events, [ServerSentEvent(event: "notification_unread_update", data: "{\"a\":1}\nsecond", id: "7")])
     }
 
-    func testChunksSplitAnywhereEvenInsideACharacter() {
+    func testChunksSplitAnywhereEvenInsideACharacter() throws {
         let whole = Data("data: ₦1,580\r\n\r\ndata: next\r\n\r\n".utf8)
         var parser = ServerSentEventParser()
         var events: [ServerSentEvent] = []
-        for byte in whole { events += parser.feed(Data([byte])) }
+        for byte in whole { events += try parser.feed(Data([byte])) }
         XCTAssertEqual(events, [ServerSentEvent(data: "₦1,580"), ServerSentEvent(data: "next")])
     }
 
-    func testAnEventWithoutDataIsNotDispatched() {
+    /// A line or an event that never ends can't fill memory.
+    func testALineOrAnEventPastTheLimitThrows() throws {
+        var parser = ServerSentEventParser(maxEventBytes: 16)
+        XCTAssertThrowsError(try parser.feed(Data(("data: " + String(repeating: "x", count: 32)).utf8))) {
+            XCTAssertEqual($0 as? FetchError, .responseTooLarge(limit: 16))
+        }
+        var lines = ServerSentEventParser(maxEventBytes: 16)
+        XCTAssertThrowsError(try lines.feed(Data("data: 1234567\ndata: 1234567\ndata: 1\n".utf8))) {
+            XCTAssertEqual($0 as? FetchError, .responseTooLarge(limit: 16))
+        }
+        var fits = ServerSentEventParser(maxEventBytes: 16)
+        XCTAssertEqual(try fits.feed(Data("data: 1234567\n\ndata: 1234567\n\n".utf8)).count, 2)
+    }
+
+    func testAnEventWithoutDataIsNotDispatched() throws {
         var parser = ServerSentEventParser()
-        XCTAssertEqual(parser.feed(Data("event: ping\n\n".utf8)), [])
-        XCTAssertEqual(parser.feed(Data("data:no-space\n\n".utf8)), [ServerSentEvent(data: "no-space")])
+        XCTAssertEqual(try parser.feed(Data("event: ping\n\n".utf8)), [])
+        XCTAssertEqual(try parser.feed(Data("data:no-space\n\n".utf8)), [ServerSentEvent(data: "no-space")])
     }
 }
 
@@ -37,6 +51,10 @@ final class ServerSentEventParserTests: XCTestCase {
 /// A real server on a local port: the head, then events a little apart, so
 /// the test sees them arrive before the response ends.
 final class StreamingTransportTests: XCTestCase {
+    // A test runner is unmarked, so release: loopback cleartext needs a dev build.
+    override func setUp() { super.setUp(); CleartextPolicy.releaseOverride = false }
+    override func tearDown() { CleartextPolicy.releaseOverride = nil; super.tearDown() }
+
     func testEventsArriveAsTheyAreSent() async throws {
         let server = try LocalSSEServer(events: ["first", "second", "third"], gap: 0.2)
         defer { server.stop() }

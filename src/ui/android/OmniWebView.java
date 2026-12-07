@@ -40,7 +40,9 @@ public class OmniWebView extends WebView {
         settings.setLoadWithOverviewMode(true);
         settings.setUseWideViewPort(true);
 
-        // window.omni.postMessage(value), the same call on every backend.
+        // window.omni.postMessage(value), the same call on every backend. Injected into
+        // every frame of every origin, and a JavascriptInterface can't tell which called
+        // (WebViewCompat's origin-scoped listener is androidx): see WebView.onMessage.
         addJavascriptInterface(new MessageBridge(), "omni");
 
         setWebViewClient(new Client());

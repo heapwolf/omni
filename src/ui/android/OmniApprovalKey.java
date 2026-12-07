@@ -16,6 +16,7 @@ import java.math.BigInteger;
 import java.security.KeyPairGenerator;
 import java.security.KeyStore;
 import java.security.PrivateKey;
+import java.security.ProviderException;
 import java.security.Signature;
 import java.security.interfaces.ECPublicKey;
 import java.security.spec.ECGenParameterSpec;
@@ -28,8 +29,13 @@ public final class OmniApprovalKey {
     private static final String PROVIDER = "AndroidKeyStore";
     private static final String PREFIX = "omni.approvalkey.";
 
-    /// Last `sign`: 0 signed, 1 cancelled, 2 invalidated, 3 not found, 4 failed.
-    public static volatile int lastStatus = 0;
+    /// The calling thread's last `sign`: 0 signed, 1 cancelled, 2 invalidated,
+    /// 3 not found, 4 failed. Per thread, so two signs at once each read their own.
+    private static final ThreadLocal<Integer> status = ThreadLocal.withInitial(() -> 0);
+
+    public static int lastStatus() {
+        return status.get();
+    }
 
     private OmniApprovalKey() {}
 
@@ -84,8 +90,24 @@ public final class OmniApprovalKey {
                 spec.setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG);
             }
             KeyPairGenerator generator = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, PROVIDER);
-            generator.initialize(spec.build());
-            generator.generateKeyPair();
+            // StrongBox where the phone has one, as the device key: a separate secure chip, not
+            // only the TEE. Else the TEE, as before.
+            boolean strongBox = context.getPackageManager().hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE);
+            if (strongBox) {
+                try {
+                    spec.setIsStrongBoxBacked(true);
+                    generator.initialize(spec.build());
+                    generator.generateKeyPair();
+                } catch (ProviderException e) {
+                    // StrongBoxUnavailableException, named by its parent as the device key does.
+                    spec.setIsStrongBoxBacked(false);
+                    generator.initialize(spec.build());
+                    generator.generateKeyPair();
+                }
+            } else {
+                generator.initialize(spec.build());
+                generator.generateKeyPair();
+            }
 
             ECPublicKey key = (ECPublicKey) store.getCertificate(alias).getPublicKey();
             byte[] out = new byte[65];
@@ -104,7 +126,7 @@ public final class OmniApprovalKey {
         System.arraycopy(bytes, bytes.length - length, out, offset + 32 - length, length);
     }
 
-    /// Prompts, then signs: SHA256withECDSA, DER. Null on failure; see `lastStatus`.
+    /// Prompts, then signs: SHA256withECDSA, DER. Null on failure; see `lastStatus()`.
     public static byte[] sign(final Activity activity, String tag, final byte[] message,
                               final String title, final String reason, final String cancel) {
         final Signature signature;
@@ -112,27 +134,27 @@ public final class OmniApprovalKey {
             KeyStore store = KeyStore.getInstance(PROVIDER);
             store.load(null);
             KeyStore.Entry entry = store.getEntry(PREFIX + tag, null);
-            if (!(entry instanceof KeyStore.PrivateKeyEntry)) { lastStatus = 3; return null; }
+            if (!(entry instanceof KeyStore.PrivateKeyEntry)) { status.set(3); return null; }
             PrivateKey key = ((KeyStore.PrivateKeyEntry) entry).getPrivateKey();
             signature = Signature.getInstance("SHA256withECDSA");
             signature.initSign(key);
         } catch (KeyPermanentlyInvalidatedException e) {
-            lastStatus = 2;
+            status.set(2);
             return null;
         } catch (Throwable t) {
-            lastStatus = 4;
+            status.set(4);
             return null;
         }
 
         final CountDownLatch done = new CountDownLatch(1);
         final byte[][] result = new byte[1][];
-        final int[] status = {4};
+        final int[] ended = {4};
         final Executor main = activity.getMainExecutor();
         activity.runOnUiThread(() -> {
             try {
                 BiometricPrompt.Builder builder = new BiometricPrompt.Builder(activity)
                         .setTitle(title)
-                        .setNegativeButton(cancel, main, (dialog, which) -> { status[0] = 1; done.countDown(); });
+                        .setNegativeButton(cancel, main, (dialog, which) -> { ended[0] = 1; done.countDown(); });
                 if (reason != null && !reason.isEmpty()) builder.setSubtitle(reason);
                 BiometricPrompt prompt = builder.build();
                 prompt.authenticate(new BiometricPrompt.CryptoObject(signature), new CancellationSignal(), main,
@@ -143,9 +165,9 @@ public final class OmniApprovalKey {
                                     Signature unlocked = outcome.getCryptoObject().getSignature();
                                     unlocked.update(message);
                                     result[0] = unlocked.sign();
-                                    status[0] = 0;
+                                    ended[0] = 0;
                                 } catch (Throwable t) {
-                                    status[0] = 4;
+                                    ended[0] = 4;
                                 }
                                 done.countDown();
                             }
@@ -155,22 +177,22 @@ public final class OmniApprovalKey {
                                 // The cancel button uses the listener above.
                                 boolean cancelled = code == BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED
                                         || code == BiometricPrompt.BIOMETRIC_ERROR_CANCELED;
-                                status[0] = cancelled ? 1 : 4;
+                                ended[0] = cancelled ? 1 : 4;
                                 done.countDown();
                             }
                             // onAuthenticationFailed: not recognised. The prompt stays.
                         });
             } catch (Throwable t) {
-                status[0] = 4;
+                ended[0] = 4;
                 done.countDown();
             }
         });
         try {
             done.await();
         } catch (InterruptedException e) {
-            status[0] = 1;
+            ended[0] = 1;
         }
-        lastStatus = status[0];
+        status.set(ended[0]);
         return result[0];
     }
 

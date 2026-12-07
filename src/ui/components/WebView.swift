@@ -35,6 +35,9 @@ public final class WebPage: OmniObservableObject {
     public var decidePolicy: ((URL) -> NavigationPolicy)?
 
     /// Receives window.omni.postMessage(value). Structured data should be JSON.
+    /// Every page and frame the view loads can call it, of any origin, and on
+    /// Android nothing says which: treat a message as untrusted input, and
+    /// keep the view on pages you trust (decidePolicy).
     public var onMessage: ((String) -> Void)?
 
     public init() {}

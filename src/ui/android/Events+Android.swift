@@ -83,6 +83,8 @@ extension OmniAndroid {
         omni_jni_focus_field(env, view, wanted ? 1 : 0)
     }
 
+    /// Frees the field's focus handler: after omni_jni_detach_text_field, which takes the
+    /// listener pointing at it off the view, so no focus change reaches it once freed.
     @MainActor static func forgetFocus(_ view: NativeView) { focusStates.removeValue(forKey: view) }
 
     /// An EditText as a plain field, as on iOS: no underline, no inset of its

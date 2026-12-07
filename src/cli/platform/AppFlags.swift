@@ -7,6 +7,12 @@
 //
 // Profiles merge left to right, then --flag overrides. A profile that is not in
 // omni.json is an error: a typo must not silently build against the real API.
+//
+// A store build (`omni package`) refuses what must never ship: any http:// or
+// ws:// value, any profile omni.json's `devFlags` names, and any value only
+// such a profile sets (`--flag api=mock` is the `mock` profile by hand).
+//
+//   { "devFlags": ["local", "mock"], "flags": { ... } }
 
 import ArgumentParser
 import Foundation
@@ -42,11 +48,25 @@ struct AppFlags {
     let profiles: [String]
     /// JSON scalars only: String, Bool or a number.
     let values: [String: Any]
+    /// `omni build` and `omni run` set it; `omni package` doesn't. Baked in as
+    /// `omni.development: true`, which the app reads as "not a release build"
+    /// (OmniBuildInfo): launch overrides and cleartext to a dev server are
+    /// allowed only then.
+    var development = false
+
+    /// Must match OmniBuildInfo's BuildInfo.developmentKey.
+    static let developmentKey = "omni.development"
+
+    func forDevelopment() -> AppFlags {
+        var flags = self
+        flags.development = true
+        return flags
+    }
 
     /// Computed: [String: Any] is not Sendable, so it cannot be a stored static.
     static var none: AppFlags { AppFlags(profiles: [], values: [:]) }
 
-    var isEmpty: Bool { values.isEmpty }
+    var isEmpty: Bool { values.isEmpty && !development }
 
     static func resolve(appPath: String, profiles: [String], overrides: [String]) throws -> AppFlags {
         var values: [String: Any] = [:]
@@ -78,7 +98,67 @@ struct AppFlags {
             values[parts[0]] = parts[1]
         }
 
+        // Only the build command decides it.
+        if values[developmentKey] != nil {
+            throw FlagsError(description: "\(developmentKey) is set by omni build and omni run, not by flags.")
+        }
         return AppFlags(profiles: profiles, values: values)
+    }
+
+    /// For `omni package`: a store build carries no dev server and no mock.
+    func refuseInStoreBuild(appPath: String) throws {
+        var problems: [String] = []
+        for key in values.keys.sorted() {
+            let text = Self.display(values[key]!).trimmingCharacters(in: .whitespaces).lowercased()
+            if text.hasPrefix("http://") || text.hasPrefix("ws://") {
+                problems.append("\(key)=\(Self.display(values[key]!)) is not encrypted")
+            }
+        }
+        let dev = try Self.devProfiles(appPath: appPath)
+        for name in profiles where dev.names.contains(name) {
+            problems.append("flags.\(name) is in omni.json's devFlags")
+        }
+        for key in values.keys.sorted() where dev.values.contains(Self.pair(key, values[key]!)) {
+            problems.append("\(key)=\(Self.display(values[key]!)) is set only by devFlags profiles")
+        }
+        guard problems.isEmpty else {
+            throw FlagsError(description: """
+                A store build can't carry dev flags:
+                \(problems.map { "  " + $0 }.joined(separator: "\n"))
+                Package with release profiles only (--flags production), or none.
+                """)
+        }
+    }
+
+    /// omni.json's `devFlags`, and each key=value only those profiles set: one a
+    /// release profile sets too is fine.
+    private static func devProfiles(appPath: String) throws -> (names: Set<String>, values: Set<String>) {
+        let file = "\(appPath)/omni.json"
+        guard let data = FileManager.default.contents(atPath: file),
+              let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let listed = object["devFlags"]
+        else { return ([], []) }
+        guard let names = listed as? [String] else {
+            throw FlagsError(description: "\(file): `devFlags` must be an array of profile names.")
+        }
+        let profiles = try loadProfiles(appPath: appPath)
+        // A typo would let the profile ship.
+        for name in names where profiles[name] == nil {
+            throw FlagsError(description: "\(file): devFlags names \(name), which is not in `flags`.")
+        }
+        func pairs(_ profile: [String: Any]) -> Set<String> {
+            Set(profile.filter { !($0.value is NSNull) }.map { pair($0.key, $0.value) })
+        }
+        var dev = Set<String>(), release = Set<String>()
+        for (name, profile) in profiles {
+            if names.contains(name) { dev.formUnion(pairs(profile)) } else { release.formUnion(pairs(profile)) }
+        }
+        return (Set(names), dev.subtracting(release))
+    }
+
+    /// As text: `--flag` gives strings, so true and "true" are one value here.
+    private static func pair(_ key: String, _ value: Any) -> String {
+        "\(key)=\(display(value))"
     }
 
     /// Read on its own rather than through OmniManifest, whose decode falls
@@ -119,7 +199,9 @@ struct AppFlags {
 
     /// Sorted keys, so the same flags produce the same bytes.
     func json() throws -> Data {
-        try JSONSerialization.data(withJSONObject: values, options: [.sortedKeys])
+        var baked = values
+        if development { baked[Self.developmentKey] = true }
+        return try JSONSerialization.data(withJSONObject: baked, options: [.sortedKeys])
     }
 
     /// Writes the file into `directory`, or removes one a previous build left:
@@ -136,7 +218,7 @@ struct AppFlags {
 
     /// Every build says what it baked in, so nothing ships unnoticed.
     func announce() {
-        guard !isEmpty else { return }
+        guard !values.isEmpty else { return }
         let source = profiles.isEmpty ? "--flag" : profiles.joined(separator: ", ")
         let pairs = values.keys.sorted().map { "\($0)=\(Self.display(values[$0]!))" }
         Console.warning("flags: \(source) → \(pairs.joined(separator: ", "))")

@@ -77,7 +77,8 @@ struct Build: ParsableCommand {
             Console.failure("Invalid platform '\(platform)'. Options: macos, ios, ios-simulator, linux, android.")
             throw ExitCode.failure
         }
-        let flags = try flagOptions.resolve(appPath: appPath)
+        // Marked development: the app takes launch overrides and dev-server cleartext.
+        let flags = try flagOptions.resolve(appPath: appPath).forDevelopment()
         try Setup.ensure(targetPlatform, mode: .preflight)
 
         switch targetPlatform {
@@ -146,6 +147,8 @@ struct Package: ParsableCommand {
             throw ExitCode.failure
         }
         let flags = try flagOptions.resolve(appPath: appPath)
+        // What a package bakes in ships: no dev server, no mock.
+        try flags.refuseInStoreBuild(appPath: appPath)
         try Setup.ensure(targetPlatform, mode: .preflight)
 
         switch targetPlatform {
@@ -211,7 +214,8 @@ struct Run: ParsableCommand {
             Console.failure("Invalid platform '\(platform)'. Options: macos, ios, ios-simulator, linux, android.")
             throw ExitCode.failure
         }
-        let flags = try flagOptions.resolve(appPath: appPath)
+        // Marked development: the app takes launch overrides and dev-server cleartext.
+        let flags = try flagOptions.resolve(appPath: appPath).forDevelopment()
         try Setup.ensure(targetPlatform, mode: .preflight)
 
         switch targetPlatform {
@@ -306,6 +310,9 @@ struct Update: ParsableCommand {
                 Couldn't find the checkout this omni was built from. Reinstall with:
 
                   curl -fsSL https://raw.githubusercontent.com/heapwolf/omni/master/install.sh | bash
+
+                That installs master as it is now. To install a commit you've reviewed,
+                put its hash in place of master and run it with OMNI_REF=<commit> bash.
                 """)
             throw ExitCode.failure
         }

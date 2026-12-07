@@ -36,10 +36,19 @@ let package = Package(
       path: "src/cli"
     ),
 
+    // Whether this is a release build (src/buildinfo/BuildInfo.swift). Shared
+    // by OmniUI's Flags and OmniHTTP, which depend on nothing else of each other.
+    .target(
+      name: "OmniBuildInfo",
+      path: "src/buildinfo",
+      swiftSettings: [.swiftLanguageMode(.v6)]
+    ),
+
     // 2. The view engine
     .target(
       name: "OmniUI",
       dependencies: [
+        "OmniBuildInfo",
         .target(name: "CAndroid", condition: .when(platforms: [.android])),
         .target(name: "CWindows", condition: .when(platforms: [.windows])),
       ],
@@ -48,7 +57,8 @@ let package = Package(
         "android/OmniEventBridge.java", "android/OmniCanvasView.java",
         "android/OmniFileProvider.java", "android/OmniKeystore.java",
         "android/OmniWebView.java", "android/OmniSymbol.java",
-        "android/OmniDeviceKey.java",
+        "android/OmniDeviceKey.java", "android/OmniApprovalKey.java",
+        "android/OmniPush.java", "android/OmniVideoView.java",
       ],
       swiftSettings: [.swiftLanguageMode(.v6)]
     ),
@@ -67,6 +77,7 @@ let package = Package(
     // 4. The platform's HTTP, and nothing above it.
     .target(
       name: "OmniHTTP",
+      dependencies: ["OmniBuildInfo"],
       path: "src/http",
       swiftSettings: [.swiftLanguageMode(.v6)]
     ),
@@ -150,7 +161,7 @@ let package = Package(
     ),
     .testTarget(
       name: "OmniUITests",
-      dependencies: ["OmniUI"],
+      dependencies: ["OmniUI", "OmniBuildInfo"],
       path: "tests/OmniUITests",
       // Read from the source tree by path (FontTests), not bundled.
       exclude: ["Fixtures"]

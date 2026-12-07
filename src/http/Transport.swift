@@ -21,7 +21,9 @@ public struct HTTPClientTransport: Transport {
             method: request.method,
             headers: request.headers.entries.map { (name: $0.0, value: $0.1) },
             body: request.body,
-            timeout: request.timeout)
+            timeout: request.timeout,
+            redirect: request.redirect,
+            maxBodyBytes: request.maxBodyBytes)
 
         // Bridge AbortSignal onto Task cancellation, which is what the layer
         // below understands.
@@ -37,7 +39,8 @@ public struct HTTPClientTransport: Transport {
             throw FetchError.aborted
         }
 
-        // Redirect policy is a Fetch decision, made here rather than below.
+        // URLSessionHTTPClient enforces it before following; this catches a
+        // client that only reports what it followed.
         if platformResponse.redirected, request.redirect == .error {
             throw FetchError.redirectNotAllowed(to: platformResponse.url.absoluteString)
         }
@@ -50,12 +53,15 @@ public struct HTTPClientTransport: Transport {
                         redirected: platformResponse.redirected)
     }
 
-    private static func fetchError(from error: HTTPError) -> FetchError {
+    static func fetchError(from error: HTTPError) -> FetchError {
         switch error {
         case .timedOut: return .timedOut
         case .cancelled: return .aborted
         case .notHTTP: return .network("Response was not HTTP")
         case .transport(let message): return .network(message)
+        case .insecure(let message): return .insecureURL(message)
+        case .redirectNotAllowed(let url): return .redirectNotAllowed(to: url)
+        case .responseTooLarge(let limit): return .responseTooLarge(limit: limit)
         }
     }
 }

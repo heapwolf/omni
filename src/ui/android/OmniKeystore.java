@@ -77,15 +77,20 @@ public final class OmniKeystore {
         return new String(bytes, StandardCharsets.UTF_8);
     }
 
-    /// Written whole, then renamed over the old: a crash leaves one or the other.
+    /// Written whole to a file of its own, then renamed over the old: a crash
+    /// leaves one or the other, and a failed write leaves no stray copy.
     private static void writeDeviceOnly(Context context, String key, String value) throws Exception {
         File file = deviceOnly(context, key);
-        File temporary = new File(file.getPath() + ".tmp");
-        try (FileOutputStream out = new FileOutputStream(temporary)) {
-            out.write(value.getBytes(StandardCharsets.UTF_8));
-            out.getFD().sync();
+        File temporary = File.createTempFile(file.getName(), ".tmp", file.getParentFile());
+        try {
+            try (FileOutputStream out = new FileOutputStream(temporary)) {
+                out.write(value.getBytes(StandardCharsets.UTF_8));
+                out.getFD().sync();
+            }
+            if (!temporary.renameTo(file)) throw new IllegalStateException("rename failed");
+        } finally {
+            temporary.delete();
         }
-        if (!temporary.renameTo(file)) throw new IllegalStateException("rename failed");
     }
 
     private static synchronized SecretKey keyFor(int level) throws Exception {
@@ -118,8 +123,10 @@ public final class OmniKeystore {
     }
 
     /// Returns true on success. Stores version + level + iv + ciphertext, so a
-    /// read knows which key to use without being told.
-    public static boolean set(Context context, String key, byte[] value, int level) {
+    /// read knows which key to use without being told. commit, not apply: true
+    /// means it is on disk. Synchronized, so two writes to one key can't leave
+    /// it in both places.
+    public static synchronized boolean set(Context context, String key, byte[] value, int level) {
         try {
             Cipher cipher = Cipher.getInstance(TRANSFORM);
             cipher.init(Cipher.ENCRYPT_MODE, keyFor(level));
@@ -137,10 +144,12 @@ public final class OmniKeystore {
             // One place per key: a write at one level removes it from the other.
             if (level == 3) {
                 writeDeviceOnly(context, key, encoded);
-                prefs(context).edit().remove(key).apply();
+                SharedPreferences preferences = prefs(context);
+                if (preferences.contains(key) && !preferences.edit().remove(key).commit()) return false;
             } else {
-                prefs(context).edit().putString(key, encoded).apply();
-                deviceOnly(context, key).delete();
+                if (!prefs(context).edit().putString(key, encoded).commit()) return false;
+                File file = deviceOnly(context, key);
+                if (file.exists() && !file.delete()) return false;
             }
             return true;
         } catch (Throwable t) {
@@ -183,11 +192,11 @@ public final class OmniKeystore {
     }
 
     /// Returns true if something was removed.
-    public static boolean delete(Context context, String key) {
+    public static synchronized boolean delete(Context context, String key) {
         try {
             SharedPreferences preferences = prefs(context);
             boolean inPrefs = preferences.contains(key);
-            if (inPrefs) preferences.edit().remove(key).apply();
+            if (inPrefs && !preferences.edit().remove(key).commit()) return false;
             boolean inFile = deviceOnly(context, key).delete();
             return inPrefs || inFile;
         } catch (Throwable t) {

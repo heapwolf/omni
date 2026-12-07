@@ -3,7 +3,7 @@
 import Foundation
 
 struct WebView2SDK {
-    /// Pinned.
+    /// Pinned, with its hash in ToolchainLock.
     static let version = "1.0.2792.45"
 
     let root: String
@@ -87,7 +87,11 @@ struct WebView2SDK {
         let curl = try Shell.exec(Self.tool("curl"),
             ["-fsSL", "--retry", "3", "--retry-delay", "2", "-o", archive, url])
         guard curl.status == 0 else {
+            try? fm.removeItem(atPath: archive)
             throw WebView2Error.download("curl exited \(curl.status): \(curl.output)")
+        }
+        if let problem = ToolchainLock.rejection(of: archive, from: url) {
+            throw WebView2Error.download(problem)
         }
 
         try fm.createDirectory(atPath: root, withIntermediateDirectories: true)

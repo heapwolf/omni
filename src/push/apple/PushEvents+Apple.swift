@@ -2,6 +2,7 @@
 
 #if os(iOS)
 import Foundation
+import UIKit
 import UserNotifications
 import OmniUI
 
@@ -21,6 +22,10 @@ import OmniUI
 @MainActor func platformListen(_ listening: Bool) {}
 
 @MainActor func platformSetBadge(_ count: Int) {
-    UNUserNotificationCenter.current().setBadgeCount(count) { _ in }
+    if #available(iOS 16, *) {
+        UNUserNotificationCenter.current().setBadgeCount(count) { _ in }
+    } else {
+        UIApplication.shared.applicationIconBadgeNumber = count
+    }
 }
 #endif

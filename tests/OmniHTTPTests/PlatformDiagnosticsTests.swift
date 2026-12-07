@@ -59,11 +59,13 @@ final class PlatformDiagnosticsTests: XCTestCase {
 
     // MARK: cleartext
 
+    /// curl never reads the manifest, so the hint names omni's own policy.
     func testPlainHttpFailureMentionsCleartextPolicy() {
         let error = NSError(domain: "test", code: 1,
                             userInfo: [NSLocalizedDescriptionKey: "connection failed"])
         let text = message(error, "http://api.example.com/")
-        XCTAssertTrue(text.contains("usesCleartextTraffic"), "must name the policy: \(text)")
+        XCTAssertTrue(text.contains("CleartextPolicy"), "must name the policy: \(text)")
+        XCTAssertFalse(text.contains("usesCleartextTraffic"), "the manifest has no say: \(text)")
         XCTAssertTrue(text.contains("connection failed"), "must keep the cause: \(text)")
     }
 
@@ -71,7 +73,7 @@ final class PlatformDiagnosticsTests: XCTestCase {
         let error = NSError(domain: "test", code: 1,
                             userInfo: [NSLocalizedDescriptionKey: "something else"])
         let text = message(error, "https://api.example.com/")
-        XCTAssertFalse(text.contains("usesCleartextTraffic"))
+        XCTAssertFalse(text.contains("Cleartext"))
         XCTAssertEqual(text, "something else")
     }
 

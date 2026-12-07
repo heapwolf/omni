@@ -4,6 +4,7 @@
 import Foundation
 #if os(iOS)
 import UIKit
+import UniformTypeIdentifiers
 #elseif os(macOS)
 import AppKit
 #elseif os(Android)
@@ -13,15 +14,34 @@ import WinSDK
 #endif
 
 public enum Clipboard {
-    /// Replaces what is on the clipboard with `text`.
-    @MainActor public static func copy(_ text: String) {
+    /// Replaces what is on the clipboard with `text`. `sensitive` is for secrets
+    /// (codes, account numbers): on iOS it stays off Universal Clipboard and is
+    /// gone after a minute; Android 13+ hides it from the copy preview; macOS
+    /// marks it concealed and transient so clipboard managers skip it. Ignored
+    /// elsewhere.
+    @MainActor public static func copy(_ text: String, sensitive: Bool = false) {
         #if os(iOS)
-        UIPasteboard.general.string = text
+        if sensitive {
+            UIPasteboard.general.setItems(
+                [[UTType.plainText.identifier: text]],
+                options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(60)])
+        } else {
+            UIPasteboard.general.string = text
+        }
         #elseif os(macOS)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+        let board = NSPasteboard.general
+        board.clearContents()
+        if sensitive {
+            // nspasteboard.org markers that clipboard managers honour.
+            let concealed = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
+            let transient = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
+            board.declareTypes([.string, concealed, transient], owner: nil)
+            board.setString("", forType: concealed)
+            board.setString("", forType: transient)
+        }
+        board.setString(text, forType: .string)
         #elseif os(Android)
-        omni_jni_copy_text(OmniAndroid.env, text)
+        omni_jni_copy_text(OmniAndroid.env, text, sensitive ? 1 : 0)
         #elseif os(Windows)
         WindowsClipboard.copy(text)
         #else

@@ -93,7 +93,7 @@ final class OmniTextLabel: UILabel {
     }
 
     override func copy(_ sender: Any?) {
-        UIPasteboard.general.string = text
+        Clipboard.copy(text ?? "")
     }
 
     @objc private func longPressed(_ recognizer: UILongPressGestureRecognizer) {

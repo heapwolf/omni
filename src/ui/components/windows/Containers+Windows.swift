@@ -191,6 +191,11 @@ extension GeometryReaderPrimitive {
         // wraps) measured 0, laid out narrow, and stayed narrow.
         let native = WinView.make("GeometryReader", layout: .bin)
         winView(native).hexpand = true
+        // And it takes any width it's offered, however narrow, as SwiftUI's
+        // does: its content's least was its own, so a window made narrower
+        // than a wide layout's least (a row of filters) kept it at that
+        // width; it measured that again, and the narrow layout never came.
+        winView(native).minWidth = 0
         return native
     }
 

@@ -100,14 +100,24 @@ public class OmniEventBridge {
     public static native void dispatchDeepLink(String url);
 
     /// Called from MainActivity's onCreate and onNewIntent. An intent with no data
-    /// is an ordinary launch.
-    public static void deliverIntent(Intent intent) {
+    /// is an ordinary launch. MainActivity is exported: any app can start it with
+    /// any extras, so only a push OmniPush signed is taken for a tap.
+    public static void deliverIntent(Context context, Intent intent) {
         if (intent == null) return;
         // A notification's tap (OmniPush.show): its push, once.
-        String push = intent.getStringExtra(OmniPush.EXTRA);
-        if (push != null) {
+        String push = null, signature = null;
+        try {
+            push = intent.getStringExtra(OmniPush.EXTRA);
+            signature = intent.getStringExtra(OmniPush.SIGNATURE);
+        } catch (RuntimeException e) {
+            // Extras another app made unreadable (a class this app doesn't have).
+            Log.w("Omni", "unreadable intent extras", e);
+        }
+        if (push != null || signature != null) {
             intent.removeExtra(OmniPush.EXTRA);
-            dispatchPush(1, push);
+            intent.removeExtra(OmniPush.SIGNATURE);
+            if (push != null && OmniPush.verify(context, push, signature)) dispatchPush(1, push);
+            else Log.w("Omni", "dropped a push tap this app didn't sign");
         }
         if (intent.getData() == null) return;
         dispatchDeepLink(intent.getData().toString());
@@ -260,13 +270,22 @@ public class OmniEventBridge {
         view.setOnFocusChangeListener((v, hasFocus) -> dispatchBool(ptr, hasFocus));
     }
 
+    // The focus each field was last given from Swift. A focus request waits for the
+    // next frame (below), and by then the field may have been told otherwise, or left
+    // the screen: its Swift handler released, and a focus change then called into freed
+    // memory (a crash on KYC's phone step, the field replaced as the number was checked).
+    private static final java.util.WeakHashMap<View, Boolean> FOCUS_WANTED = new java.util.WeakHashMap<>();
+
     /// .focused set from Swift: the field takes focus and the keyboard, or gives both up.
     public static void focusField(final View view, boolean focus) {
         android.view.inputmethod.InputMethodManager keyboard =
             (android.view.inputmethod.InputMethodManager) view.getContext()
                 .getSystemService(Context.INPUT_METHOD_SERVICE);
+        FOCUS_WANTED.put(view, focus);
         if (focus) {
             view.post(() -> {
+                // Still wanted, and still on screen: not since unfocused, or unmounted.
+                if (!Boolean.TRUE.equals(FOCUS_WANTED.get(view)) || !view.isAttachedToWindow()) return;
                 view.requestFocus();
                 if (keyboard != null) keyboard.showSoftInput(view, 0);
             });
@@ -301,19 +320,22 @@ public class OmniEventBridge {
         return false;
     }
 
-    /// A field leaving the screen: no more text reaches Swift, and if it had the
-    /// keyboard, the keyboard goes. Otherwise it stays up, bound to a view that
-    /// is gone, with that view's keyboard type.
+    /// A field leaving the screen: no more text or focus reaches Swift, whose handlers
+    /// are released next, and if it had the keyboard, the keyboard goes. Otherwise it
+    /// stays up, bound to a view that is gone, with that view's keyboard type.
     public static void detachTextField(EditText view) {
         TextWatcher watcher = WATCHERS.remove(view);
         if (watcher != null) view.removeTextChangedListener(watcher);
+        FOCUS_WANTED.remove(view);
         if (view.hasFocus()) {
             android.view.inputmethod.InputMethodManager keyboard =
                 (android.view.inputmethod.InputMethodManager) view.getContext()
                     .getSystemService(Context.INPUT_METHOD_SERVICE);
             if (keyboard != null) keyboard.hideSoftInputFromWindow(view.getWindowToken(), 0);
+            // Told to the binding while its handler still lives.
             view.clearFocus();
         }
+        view.setOnFocusChangeListener(null);
     }
 
     public static void attachOnSeekBarChange(SeekBar view, long ptr) {
@@ -767,6 +789,9 @@ public class OmniEventBridge {
             }
             return true;
         });
+        // Its own window: see secureScreen.
+        frame.setFilterTouchesWhenObscured(true);
+        secure(dialog.getWindow());
         dialog.setContentView(frame);
         dialog.setCancelable(isDismissable);
         dialog.setCanceledOnTouchOutside(isDismissable);
@@ -845,7 +870,10 @@ public class OmniEventBridge {
         dialog.setCanceledOnTouchOutside(cancelIndex >= 0);
         dialog.setOnCancelListener(d -> choose.accept(cancelIndex));
         dialog.setOnDismissListener(d -> choose.accept(-1));
+        secure(dialog.getWindow());
         dialog.show();
+        // Its own window: see secureScreen. The decor is made by show.
+        if (dialog.getWindow() != null) dialog.getWindow().getDecorView().setFilterTouchesWhenObscured(true);
 
         // A destructive button in red, as iOS draws it.
         int[] slots = { AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEUTRAL };
@@ -1817,14 +1845,24 @@ public class OmniEventBridge {
         hostActivity.startActivity(Intent.createChooser(send, null));
     }
 
-    /// Clipboard.copy. Android 13 and later show their own "Copied" confirmation.
-    public static void copyText(byte[] utf8) {
+    /// Clipboard.copy. Android 13 and later show their own "Copied" confirmation;
+    /// a sensitive clip is marked so that confirmation hides the text. The extra's
+    /// key is spelled out: ClipDescription.EXTRA_IS_SENSITIVE is API 33, and
+    /// older versions just ignore it.
+    public static void copyText(byte[] utf8, boolean sensitive) {
         String text = new String(utf8, java.nio.charset.StandardCharsets.UTF_8);
         View view = anyView();
         if (view == null) return;
         android.content.ClipboardManager clipboard = (android.content.ClipboardManager)
             view.getContext().getSystemService(Context.CLIPBOARD_SERVICE);
-        if (clipboard != null) clipboard.setPrimaryClip(android.content.ClipData.newPlainText("", text));
+        if (clipboard == null) return;
+        android.content.ClipData clip = android.content.ClipData.newPlainText("", text);
+        if (sensitive) {
+            android.os.PersistableBundle extras = new android.os.PersistableBundle();
+            extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
+            clip.getDescription().setExtras(extras);
+        }
+        clipboard.setPrimaryClip(clip);
     }
 
     /// Clipboard.string: the first item as UTF-8, or null. Bytes, not a String:
@@ -1913,6 +1951,26 @@ public class OmniEventBridge {
     private static RootHost rootHost;
     private static View rootContent;
 
+    /// omni.json's secureScreen, in a build that isn't debuggable: every window the app shows
+    /// (the activity's, a sheet's, an alert's) is FLAG_SECURE, kept out of screenshots, screen
+    /// recordings and the recents screen. A debuggable build stays capturable, for screenshots
+    /// and tests. Whatever the setting, each window's root drops a touch that came through
+    /// another app's window over it (filterTouchesWhenObscured): tapjacking.
+    private static boolean secureWindows;
+
+    /// From MainActivity's onCreate, before anything shows, when omni.json asks.
+    public static void secureScreen(Activity activity) {
+        secureWindows = (activity.getApplicationInfo().flags
+            & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) == 0;
+        secure(activity.getWindow());
+    }
+
+    static void secure(android.view.Window window) {
+        if (secureWindows && window != null) {
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        }
+    }
+
     public static void installRoot(Activity activity, View content) {
         hostActivity = activity;
         // A new activity for the same process (Android recreated it in the background):
@@ -1959,6 +2017,8 @@ public class OmniEventBridge {
         }
 
         final RootHost host = new RootHost(activity);
+        // Tapjacking: see secureScreen.
+        host.setFilterTouchesWhenObscured(true);
         host.addView(content, new android.widget.FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         host.setOnApplyWindowInsetsListener((v, insets) -> {

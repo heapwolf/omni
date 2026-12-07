@@ -85,14 +85,20 @@ public class SheetState {
         var minimumHeight: NSLayoutConstraint?
         /// The content's view as the sheet holds it; see SheetState.host.
         var hosted: UIView?
-        /// Main-loop turns spent waiting for the view to reach a window.
-        var presentAttempts = 0
     #elseif os(Linux)
         public var sheetWindow: NativeView?
     #elseif os(Android)
         public var sheetDialog: NativeView?
     #elseif os(Windows)
         var sheet: WinSheet?
+    #endif
+    /// The sheet is held back (EnvironmentValues.presentationsHidden), as its last render said.
+    var isHeld = false
+    /// The presenter's environment at its last render, for a sheet presented a turn later.
+    var environment: EnvironmentValues?
+    #if os(macOS) || os(iOS)
+    /// Main-loop turns spent waiting for the view to reach a window.
+    var presentAttempts = 0
     #endif
     /// A re-apply of the sheet's options is queued (onPresentationRender).
     var isApplyPending = false
@@ -267,10 +273,28 @@ public struct SheetModifierView<SheetContent: View>: NativeComponent {
         #error("no implementation for this platform")
         #endif
 
-        let shouldShow = isPresented.wrappedValue
+        // Read in a render; a retry a turn later goes by what the last render said.
+        if let node = Tracker.current {
+            state.isHeld = node.environment.presentationsHidden
+            state.environment = node.environment
+        }
+        let shouldShow = isPresented.wrappedValue && !state.isHeld
 
         if shouldShow && !state.isPresented {
-            #if os(iOS)
+            #if os(macOS)
+            // Out of the window for the moment (a stack putting its kids back in order, as
+            // the lock screen goes): the overlay needs the window, so a turn later.
+            guard view.window != nil else {
+                if state.presentAttempts < 20 {
+                    state.presentAttempts += 1
+                    DispatchQueue.main.async { [weak view] in
+                        if let view { self.updateNative(view) }
+                    }
+                }
+                return
+            }
+            state.presentAttempts = 0
+            #elseif os(iOS)
             // Presented while the view is not yet in a window (a sheet that
             // starts open, say) there is nothing to present from. SwiftUI shows
             // it once the view is on screen; so does this, a turn later.
@@ -292,8 +316,8 @@ public struct SheetModifierView<SheetContent: View>: NativeComponent {
             // A new node tree, inheriting the environment.
             let node = Node(sheetContent())
             node.isDetachedRoot = true
-            if let parentNode = Tracker.current {
-                node.environment = parentNode.environment
+            if let environment = Tracker.current?.environment ?? state.environment {
+                node.environment = environment
             }
             node.environment.isPresented = true
             node.onRootNativeChange = { [weak state] native, removal, insertion in
@@ -571,6 +595,32 @@ public struct SheetModifierView<SheetContent: View>: NativeComponent {
     }
 }
 
+// MARK: - Held back
+
+private struct PresentationsHiddenKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+public extension EnvironmentValues {
+    /// True under a view the app has covered, as with a lock screen over it. Sheets and
+    /// alerts are presented over the window, so a cover drawn in the tree is under them:
+    /// while this is true, theirs are taken down and none is presented. Their bindings
+    /// are let be, and each comes back when it is false again; Android reports the
+    /// dismissal as a close, so there it stays closed.
+    var presentationsHidden: Bool {
+        get { self[PresentationsHiddenKey.self] }
+        set { self[PresentationsHiddenKey.self] = newValue }
+    }
+}
+
+public extension View {
+    /// Takes down and holds back every sheet and alert presented from inside this view
+    /// while `hidden` is true (EnvironmentValues.presentationsHidden).
+    func presentationsHidden(_ hidden: Bool = true) -> some View {
+        environment(\.presentationsHidden, hidden)
+    }
+}
+
 // MARK: - Standard SwiftUI Modifier
 
 public struct SheetModifier<SheetContent: View>: ViewModifier {
@@ -604,6 +654,8 @@ public extension View {
 
 public class AlertState {
     public var isPresented = false
+    /// Held back (EnvironmentValues.presentationsHidden), as the last render said.
+    var isHeld = false
 
     #if os(macOS)
         public var alert: NSAlert?
@@ -725,7 +777,8 @@ public struct AlertModifierView: NativeComponent {
         #error("no implementation for this platform")
         #endif
 
-        let shouldShow = isPresented.wrappedValue
+        if let node = Tracker.current { state.isHeld = node.environment.presentationsHidden }
+        let shouldShow = isPresented.wrappedValue && !state.isHeld
 
         #if os(macOS) || os(iOS)
         // Asked for before the view is on screen, as on a first render: try

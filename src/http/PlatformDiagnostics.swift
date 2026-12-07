@@ -29,10 +29,11 @@ public enum PlatformDiagnostics {
 
         let description = (error as NSError).localizedDescription
 
-        // Cleartext is refused before a socket opens, and the platform message says
-        // only that the connection failed.
+        // Not the manifest: on Android the request is curl's, which never reads
+        // usesCleartextTraffic. omni's own CleartextPolicy refuses before this,
+        // so a failure that gets here is the connection's.
         if url.scheme == "http" {
-            return .transport("Cleartext HTTP to \(host(url)) was refused. Android blocks it from targetSdk 28 unless android:usesCleartextTraffic is set. Underlying error: \(description)")
+            return .transport("Cleartext HTTP to \(host(url)) failed: \(description). Cleartext is allowed only in a development build, to loopback or a private-network address (CleartextPolicy); on an emulator the host machine is 10.0.2.2.")
         }
 
         return .transport(description)

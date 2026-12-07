@@ -41,6 +41,33 @@ final class CookiesTests: XCTestCase {
                        "not Secure, so plain http (a local backend) still gets it")
     }
 
+    /// RFC 6265 5.1.3: the host's own domain or one above it; no TLD, no IP.
+    func testADomainTheHostMayNotSetIsIgnored() throws {
+        let parent = try XCTUnwrap(Cookie(setCookie: "a=1; Domain=.example.com", from: url))
+        XCTAssertEqual(parent.domain, "example.com")
+        XCTAssertTrue(parent.includesSubdomains)
+        let own = try XCTUnwrap(Cookie(setCookie: "a=1; Domain=admin-dev.example.com", from: url))
+        XCTAssertTrue(own.includesSubdomains)
+
+        for domain in ["evil.com", "com", ".com", "other.example.com", "dev.example.com",
+                       "xadmin-dev.example.com", "sub.admin-dev.example.com"] {
+            XCTAssertNil(Cookie(setCookie: "a=1; Domain=\(domain)", from: url), domain)
+        }
+        let ip = URL(string: "http://192.168.0.10:8787/login")!
+        XCTAssertNotNil(Cookie(setCookie: "a=1; Domain=192.168.0.10", from: ip))
+        XCTAssertNil(Cookie(setCookie: "a=1; Domain=168.0.10", from: ip))
+        XCTAssertNil(Cookie(setCookie: "a=1; Domain=0.10", from: ip))
+        let local = URL(string: "http://localhost:3000/")!
+        XCTAssertNotNil(Cookie(setCookie: "a=1; Domain=localhost", from: local))
+    }
+
+    func testTheJarKeepsNoCookieForAnotherSite() {
+        let jar = CookieJar()
+        jar.store(setCookies: ["session=stolen; Domain=onedosh.com; Path=/"], from: url)
+        XCTAssertTrue(jar.all.isEmpty)
+        XCTAssertNil(jar.header(for: URL(string: "https://onedosh.com/")!))
+    }
+
     func testASecureCookieIsNotSentOverHTTP() {
         let jar = CookieJar()
         jar.store(setCookies: ["adminjs=x; Secure"], from: url)

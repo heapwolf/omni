@@ -831,16 +831,17 @@ void omni_jni_set_minimum_size(JNIEnv *env, jobject view, float width, float hei
 
 // Clipboard.copy; see OmniEventBridge.copyText. The text crosses as UTF-8
 // bytes: NewStringUTF takes Modified UTF-8, and an emoji's four bytes are not.
-void omni_jni_copy_text(JNIEnv *env, const char* text) {
+// sensitive marks the clip as a secret (Android 13+ hides its preview).
+void omni_jni_copy_text(JNIEnv *env, const char* text, int sensitive) {
     jclass bridgeClass = omni_jni_app_class(env, "com/omni/OmniEventBridge");
     if (!bridgeClass) { omni_jni_clear_pending(env); return; }
-    jmethodID method = (*env)->GetStaticMethodID(env, bridgeClass, "copyText", "([B)V");
+    jmethodID method = (*env)->GetStaticMethodID(env, bridgeClass, "copyText", "([BZ)V");
     if (method) {
         jsize length = (jsize)strlen(text);
         jbyteArray bytes = (*env)->NewByteArray(env, length);
         if (bytes) {
             (*env)->SetByteArrayRegion(env, bytes, 0, length, (const jbyte*)text);
-            (*env)->CallStaticVoidMethod(env, bridgeClass, method, bytes);
+            (*env)->CallStaticVoidMethod(env, bridgeClass, method, bytes, (jboolean)(sensitive ? JNI_TRUE : JNI_FALSE));
             (*env)->DeleteLocalRef(env, bytes);
         }
     } else {
@@ -1924,7 +1925,8 @@ uint8_t* omni_jni_approval_key_sign(const char *tag, const uint8_t *message, int
 
     jmethodID sign = clazz ? (*env)->GetStaticMethodID(env, clazz, "sign",
         "(Landroid/app/Activity;Ljava/lang/String;[BLjava/lang/String;Ljava/lang/String;Ljava/lang/String;)[B") : NULL;
-    jfieldID status = clazz ? (*env)->GetStaticFieldID(env, clazz, "lastStatus", "I") : NULL;
+    // The status is the calling thread's own: overlapping signs each read theirs.
+    jmethodID status = clazz ? (*env)->GetStaticMethodID(env, clazz, "lastStatus", "()I") : NULL;
     omni_jni_clear_pending(env);
     if (sign && status) {
         jstring jTag = (*env)->NewStringUTF(env, tag);
@@ -1936,7 +1938,8 @@ uint8_t* omni_jni_approval_key_sign(const char *tag, const uint8_t *message, int
         jbyteArray jBytes = (jbyteArray)(*env)->CallStaticObjectMethod(env, clazz, sign, global_activity, jTag,
                                                                      jMessage, jTitle, jReason, jCancel);
         omni_jni_clear_pending(env);
-        *outStatus = (int)(*env)->GetStaticIntField(env, clazz, status);
+        *outStatus = (int)(*env)->CallStaticIntMethod(env, clazz, status);
+        omni_jni_clear_pending(env);
         result = omni_jni_copy_bytes(env, jBytes, outLength);
         if (result) *outStatus = 0;
         (*env)->DeleteLocalRef(env, jMessage);

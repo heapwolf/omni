@@ -3,9 +3,14 @@
 //   omni run --flags dev,mock          # profiles, merged left to right
 //   omni run --flag apiBase=http://...   # one value, applied last
 //
-// Read-only, and fixed for the life of the process. Launch arguments of the
-// form `--omni-flag key=value` override the baked-in values, for flipping one
-// without a rebuild (`xcrun simctl launch <udid> <bundle> --omni-flag api=live`).
+// Read-only, and fixed for the life of the process. In a development build
+// (`omni build`, `omni run`), launch arguments of the form `--omni-flag
+// key=value` override the baked-in values, for flipping one without a rebuild
+// (`xcrun simctl launch <udid> <bundle> --omni-flag api=live`). A release build
+// (`omni package`, or anything not marked development; see `isRelease`)
+// ignores them: otherwise any local process could relaunch the app pointed at
+// its own server (`open -a App --args --omni-flag apiBase=https://evil`).
+// Nothing is read from the environment.
 //
 // Where the build puts them:
 //   iOS      OmniFlags.json in the .app
@@ -15,6 +20,7 @@
 //   Android  compiled into the generated JNI entry, which calls install(base64:)
 
 import Foundation
+import OmniBuildInfo
 
 public enum FlagValue: Sendable, Equatable {
     case string(String)
@@ -61,6 +67,11 @@ public enum Flags {
     /// Every flag, after launch overrides.
     public static var all: [String: FlagValue] { values }
 
+    /// True for a release build: `omni package`'s, or any build `omni build`
+    /// and `omni run` did not mark as development. A release build takes no
+    /// launch overrides, and OmniHTTP refuses cleartext in one.
+    public static var isRelease: Bool { BuildInfo.isRelease }
+
     public static subscript(key: String) -> FlagValue? { values[key] }
 
     /// Any value as text: `true`, `3`, or the string itself.
@@ -78,32 +89,26 @@ public enum Flags {
 
     /// Set by the generated Android entry before anything reads a flag.
     /// Not for app code.
-    nonisolated(unsafe) private static var installed: Data?
-
     public static func install(base64: String) {
-        installed = Data(base64Encoded: base64)
+        BuildInfo.install(flags: Data(base64Encoded: base64))
     }
 
     /// Lazily, once: a static let is initialised thread-safely, so a transport
     /// may read flags off the main actor.
-    private static let values: [String: FlagValue] = {
-        var values = baked().map(parse) ?? [:]
-        for (key, value) in launchOverrides(ProcessInfo.processInfo.arguments) {
-            values[key] = .string(value)
-        }
-        return values
-    }()
+    private static let values: [String: FlagValue] = resolve(
+        baked: BuildInfo.bakedFlags(), arguments: ProcessInfo.processInfo.arguments,
+        release: BuildInfo.isRelease)
 
-    private static func baked() -> Data? {
-        #if os(Android)
-        return installed
-        #elseif os(macOS) || os(iOS)
-        guard let url = Bundle.main.url(forResource: "OmniFlags", withExtension: "json") else { return nil }
-        return try? Data(contentsOf: url)
-        #else
-        guard let executable = Bundle.main.executableURL else { return nil }
-        return try? Data(contentsOf: executable.deletingLastPathComponent().appendingPathComponent(fileName))
-        #endif
+    /// The baked values, then the launch overrides unless `release`.
+    static func resolve(baked: Data?, arguments: [String], release: Bool) -> [String: FlagValue] {
+        var values = baked.map(parse) ?? [:]
+        let overrides = launchOverrides(arguments)
+        if release {
+            if !overrides.isEmpty { Omni.log("--omni-flag is ignored in a release build") }
+            return values
+        }
+        for (key, value) in overrides { values[key] = .string(value) }
+        return values
     }
 
     static func parse(_ data: Data) -> [String: FlagValue] {
@@ -112,7 +117,7 @@ public enum Flags {
             return [:]
         }
         var values: [String: FlagValue] = [:]
-        for (key, raw) in object {
+        for (key, raw) in object where key != BuildInfo.developmentKey {
             if let number = raw as? NSNumber, String(cString: number.objCType) == "c" {
                 values[key] = .bool(number.boolValue)
             } else if let number = raw as? NSNumber {

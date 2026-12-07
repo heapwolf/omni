@@ -1564,6 +1564,28 @@ public extension App {
         func sceneDidEnterBackground(_ scene: UIScene) { AppLifecycle.enter(.background) }
         func sceneWillEnterForeground(_ scene: UIScene) { AppLifecycle.enter(.foreground) }
 
+        // omni.json's secureScreen (Info.plist's OmniSecureScreen): while the app isn't active,
+        // a plain window in the system background colour over every other, sheets included, so the
+        // app switcher's snapshot shows nothing of the screen.
+        static let securesScreen = Bundle.main.object(forInfoDictionaryKey: "OmniSecureScreen") as? Bool == true
+        private var cover: UIWindow?
+
+        func sceneWillResignActive(_ scene: UIScene) {
+            guard Self.securesScreen, cover == nil, let windowScene = scene as? UIWindowScene else { return }
+            let made = UIWindow(windowScene: windowScene)
+            let blank = UIViewController()
+            blank.view.backgroundColor = .systemBackground
+            made.rootViewController = blank
+            made.windowLevel = .alert + 1
+            made.isHidden = false
+            cover = made
+        }
+
+        func sceneDidBecomeActive(_ scene: UIScene) {
+            cover?.isHidden = true
+            cover = nil
+        }
+
         /// A tap outside a control puts the keyboard away: on the window's
         /// root, and on each sheet's view, which the root's doesn't reach.
         func installKeyboardDismiss(on view: UIView) {

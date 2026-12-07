@@ -518,7 +518,7 @@ public struct AppleBuilder {
 
     private func generateInfoPlist(target: String, platform: BundlePlatform,
                                    iconFragment: String = "") -> String {
-        let platformKeys: String
+        var platformKeys: String
         if platform.isIOS {
             platformKeys = """
                 <key>LSRequiresIPhoneOS</key>
@@ -556,6 +556,10 @@ public struct AppleBuilder {
                     <string>UIInterfaceOrientationLandscapeRight</string>
                 </array>
             """
+            // omni.json's secureScreen, for the scene delegate's cover (OmniSceneDelegate).
+            if OmniManifest.load(from: path).secureScreen == true {
+                platformKeys += "\n    <key>OmniSecureScreen</key>\n    <true/>"
+            }
         } else {
             platformKeys = """
                 <key>LSMinimumSystemVersion</key>

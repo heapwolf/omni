@@ -77,22 +77,65 @@ enum Digest {
     ]
 
     static func sha256(_ message: [UInt8]) -> [UInt8] {
-        var h: [UInt32] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]
-        let m = padded(message)
-        var w = [UInt32](repeating: 0, count: 64)
-        for block in stride(from: 0, to: m.count, by: 64) {
-            for t in 0..<16 { w[t] = word(m, block + t * 4) }
+        var hasher = SHA256()
+        hasher.update(message)
+        return hasher.finish()
+    }
+
+    /// A file's SHA-256 in hex, read a megabyte at a time: some toolchain
+    /// archives are a gigabyte or more.
+    static func sha256(file path: String) throws -> String {
+        let handle = try FileHandle(forReadingFrom: URL(fileURLWithPath: path))
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty {
+            hasher.update([UInt8](chunk))
+        }
+        return hex(hasher.finish())
+    }
+
+    /// SHA-256 fed in pieces.
+    struct SHA256 {
+        private var h: [UInt32] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]
+        private var w = [UInt32](repeating: 0, count: 64)
+        /// Bytes short of a whole block, kept for the next update.
+        private var pending: [UInt8] = []
+        private var length: UInt64 = 0
+
+        mutating func update(_ bytes: [UInt8]) {
+            length += UInt64(bytes.count)
+            let m = pending.isEmpty ? bytes : pending + bytes
+            var block = 0
+            while m.count - block >= 64 {
+                compress(m, block)
+                block += 64
+            }
+            pending = Array(m[block...])
+        }
+
+        mutating func finish() -> [UInt8] {
+            var tail = pending
+            let bits = length * 8
+            tail.append(0x80)
+            while tail.count % 64 != 56 { tail.append(0) }
+            for shift in stride(from: 56, through: 0, by: -8) { tail.append(UInt8(truncatingIfNeeded: bits >> UInt64(shift))) }
+            for block in stride(from: 0, to: tail.count, by: 64) { compress(tail, block) }
+            return Digest.bytes(h)
+        }
+
+        private mutating func compress(_ m: [UInt8], _ block: Int) {
+            for t in 0..<16 { w[t] = Digest.word(m, block + t * 4) }
             for t in 16..<64 {
-                let s0 = rotr(w[t - 15], 7) ^ rotr(w[t - 15], 18) ^ (w[t - 15] >> 3)
-                let s1 = rotr(w[t - 2], 17) ^ rotr(w[t - 2], 19) ^ (w[t - 2] >> 10)
+                let s0 = Digest.rotr(w[t - 15], 7) ^ Digest.rotr(w[t - 15], 18) ^ (w[t - 15] >> 3)
+                let s1 = Digest.rotr(w[t - 2], 17) ^ Digest.rotr(w[t - 2], 19) ^ (w[t - 2] >> 10)
                 w[t] = w[t - 16] &+ s0 &+ w[t - 7] &+ s1
             }
             var (a, b, c, d, e, f, g, hh) = (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7])
             for t in 0..<64 {
-                let s1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)
+                let s1 = Digest.rotr(e, 6) ^ Digest.rotr(e, 11) ^ Digest.rotr(e, 25)
                 let ch = (e & f) ^ (~e & g)
-                let t1 = hh &+ s1 &+ ch &+ k256[t] &+ w[t]
-                let s0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)
+                let t1 = hh &+ s1 &+ ch &+ Digest.k256[t] &+ w[t]
+                let s0 = Digest.rotr(a, 2) ^ Digest.rotr(a, 13) ^ Digest.rotr(a, 22)
                 let maj = (a & b) ^ (a & c) ^ (b & c)
                 let t2 = s0 &+ maj
                 (hh, g, f, e, d, c, b, a) = (g, f, e, d &+ t1, c, b, a, t1 &+ t2)
@@ -100,6 +143,5 @@ enum Digest {
             h[0] = h[0] &+ a; h[1] = h[1] &+ b; h[2] = h[2] &+ c; h[3] = h[3] &+ d
             h[4] = h[4] &+ e; h[5] = h[5] &+ f; h[6] = h[6] &+ g; h[7] = h[7] &+ hh
         }
-        return bytes(h)
     }
 }

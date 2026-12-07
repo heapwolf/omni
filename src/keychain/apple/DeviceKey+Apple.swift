@@ -2,7 +2,7 @@
 // dataRepresentation is a handle only that enclave can use, kept in the
 // keychain this-device-only. Without one (the simulator, an Intel Mac, a VM),
 // a software key, kept the same way: the threat model's "a keychain key where
-// there's none".
+// there's none". Never on an iPhone or iPad, which all have one.
 
 #if canImport(Darwin)
 import Foundation
@@ -19,11 +19,19 @@ public struct AppleDeviceKeyStore: DeviceKeyStore {
 
     /// `secureEnclave: false` makes software keys even where the enclave is
     /// there: for tests, which can't reach it from a test runner.
+    /// On an iPhone or iPad the default is always the enclave, and its refusal
+    /// is thrown rather than met with a software key.
     public init(keychain: any KeychainStore = Keychain.default,
-                secureEnclave: Bool = SecureEnclave.isAvailable) {
+                secureEnclave: Bool = Self.enclaveByDefault) {
         self.keychain = keychain
         self.secureEnclave = secureEnclave
     }
+
+    #if os(iOS) && !targetEnvironment(simulator)
+    @usableFromInline static var enclaveByDefault: Bool { true }
+    #else
+    @usableFromInline static var enclaveByDefault: Bool { SecureEnclave.isAvailable }
+    #endif
 
     /// The first byte of what's stored: which kind of key the rest is.
     private enum Kind: UInt8 {
@@ -108,8 +116,14 @@ public struct AppleDeviceKeyStore: DeviceKeyStore {
                let key = try? SecureEnclave.P256.Signing.PrivateKey(accessControl: access) {
                 return (.secureEnclave(key), Data([Kind.secureEnclave.rawValue]) + key.dataRepresentation)
             }
+            #if os(iOS) && !targetEnvironment(simulator)
+            // Every iPhone and iPad has an enclave: a refusal there is a fault,
+            // and a key that could be copied out is not a device key.
+            throw KeychainError.platform(code: 0, message: "The Secure Enclave refused to make the device key.")
+            #else
             // The enclave refused (an unsigned Mac build, say): a software key
             // rather than no sign-in at all.
+            #endif
         }
         let key = P256.Signing.PrivateKey()
         return (.software(key), Data([Kind.software.rawValue]) + key.rawRepresentation)

@@ -14,7 +14,7 @@ final class WebAuthenticationTests: XCTestCase {
         var seen: [URL] = []
         DeepLink.install { seen.append($0) }
         let result: URL? = try await withCheckedThrowingContinuation { continuation in
-            WebAuthentication.pending = .init(scheme: "example", continuation: continuation)
+            WebAuthentication.pending = .init(scheme: "onedosh", continuation: continuation)
             DeepLink.receive(URL(string: "https://example.com/other")!)
             DeepLink.receive(URL(string: "OneDosh://plaid/done?public_token=p1")!)
         }

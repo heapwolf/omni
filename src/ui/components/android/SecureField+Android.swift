@@ -24,6 +24,7 @@ extension SecureField {
 
     @MainActor public func unmountNative(_ view: NativeView) {
         omni_jni_detach_text_field(OmniAndroid.env, view)
+        OmniAndroid.forgetFocus(view)
         secureFieldHandlerRegistry.removeValue(forKey: view)
     }
 

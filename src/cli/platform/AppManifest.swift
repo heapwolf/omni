@@ -33,6 +33,11 @@ struct OmniManifest: Decodable {
     /// the API key in Google's console to the Installations API and this app's package and
     /// certificate. Without `android`, no push is built into the manifest.
     var push: Push?
+    /// Keeps the screen out of screenshots and the app switcher. Android: FLAG_SECURE on the
+    /// app's windows (sheets and alerts too) in a store build; a debuggable one stays capturable,
+    /// for screenshots and tests. iOS: a plain cover, the launch screen's colour, whenever the app
+    /// isn't active, so the switcher's snapshot shows nothing.
+    var secureScreen: Bool?
 
     struct PlayIntegrity: Decodable {
         var cloudProjectNumber: String

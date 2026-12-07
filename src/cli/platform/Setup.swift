@@ -413,10 +413,7 @@ struct AndroidSetup {
                     summary: "Install Swift from swift.org (for your user only, no password; about 1GB)",
                     commands: ["omni doctor -p android --fix"], asks: false,
                     apply: {
-                        guard let version = tools.latestSwiftWithAndroidSDK() else {
-                            throw AndroidError.missing("couldn't reach swift.org to find a release")
-                        }
-                        try tools.installSwiftOrg(version: version)
+                        try tools.installSwiftOrg(version: AndroidToolchain.swiftOrgVersion)
                     }))
             #else
                 return .manual("not installed", ["# see https://www.swift.org/install/"])

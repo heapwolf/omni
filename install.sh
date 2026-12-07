@@ -4,6 +4,11 @@
 #
 #   From a checkout:   ./install.sh
 #   From nowhere:      curl -fsSL https://raw.githubusercontent.com/heapwolf/omni/master/install.sh | bash
+#   Pinned:            curl -fsSL https://raw.githubusercontent.com/heapwolf/omni/<commit>/install.sh | OMNI_REF=<commit> bash
+#
+# The first form runs whatever master is at that moment. There are no release
+# tags yet; to install a commit you've reviewed, use the second: OMNI_REF (a
+# full commit hash, or a tag) checks out exactly that and never pulls.
 #
 # From a checkout, it builds that checkout: apps that depend on omni by path
 # (../omni) then get a CLI that matches the library they compile against.
@@ -13,6 +18,7 @@
 set -euo pipefail
 
 REPO_URL="${OMNI_REPO:-https://github.com/heapwolf/omni.git}"
+REF="${OMNI_REF:-}"
 BIN_DIR="$HOME/.omni/bin"
 
 # Windows: Git Bash (MSYS2) or Cygwin, with Swift from swift.org's installer.
@@ -72,9 +78,18 @@ fi
 cd "$src"
 
 # 3. Update, unless that would touch someone's work. A checkout with local
-#    changes, or on a branch with no upstream, builds as it is.
+#    changes, or on a branch with no upstream, builds as it is. With OMNI_REF,
+#    exactly that commit or nothing.
 before="$(git rev-parse --short HEAD 2>/dev/null || echo none)"
-if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+if [ -n "$REF" ]; then
+  [ -z "$(git status --porcelain --untracked-files=no)" ] \
+    || fail "local changes in $src; OMNI_REF needs a clean checkout"
+  git fetch --quiet --tags origin || fail "couldn't fetch $(git remote get-url origin)"
+  commit="$(git rev-parse --verify --quiet "$REF^{commit}")" \
+    || fail "$REF isn't a commit or tag of $(git remote get-url origin)"
+  git -c advice.detachedHead=false checkout --quiet --detach "$commit"
+  say "pinned to $REF ($commit)"
+elif [ -n "$(git status --porcelain --untracked-files=no)" ]; then
   say "local changes in $src; building them as they are, without pulling"
 elif ! git rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1; then
   say "$(git rev-parse --abbrev-ref HEAD) has no upstream; building it as it is"
@@ -89,6 +104,7 @@ else
 fi
 
 # 4. Build.
+#    ${scratch[@]+...}: macOS's bash 3.2 calls an empty array unbound under set -u.
 #    On Windows: debug, since Swift 6.4's optimizer crashes on
 #    swift-argument-parser in release; and into a local folder, not the
 #    checkout's .build, which fails on a network drive and, on a checkout
@@ -103,11 +119,11 @@ if [ "$windows" = 1 ]; then
   exe=omni.exe
 fi
 if [ -d .build ] || [ "$windows" = 1 ]; then say "building omni"; else say "building omni (the first build takes a few minutes)"; fi
-if ! build_log="$(swift build -c "$config" "${scratch[@]}" --product omni 2>&1)"; then
+if ! build_log="$(swift build -c "$config" ${scratch[@]+"${scratch[@]}"} --product omni 2>&1)"; then
   printf '%s\n' "$build_log" | tail -30 >&2
   fail "swift build failed (above). omni needs Swift 6.0 or newer: $(swift --version 2>&1 | head -1)"
 fi
-binary="$(swift build -c "$config" "${scratch[@]}" --product omni --show-bin-path | tr -d '\r')/$exe"
+binary="$(swift build -c "$config" ${scratch[@]+"${scratch[@]}"} --product omni --show-bin-path | tr -d '\r')/$exe"
 [ "$windows" = 1 ] && binary="$(cygpath -u "$binary")"
 [ -x "$binary" ] || fail "built, but no binary at $binary"
 

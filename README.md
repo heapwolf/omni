@@ -128,9 +128,38 @@ Optional `omni.json` beside `Package.swift`:
 ```json
 {
   "bundleIdentifier": "com.example.app",
-  "urlSchemes": ["example"]
+  "urlSchemes": ["example"],
+  "secureScreen": true,
+  "flags": {
+    "production": { "apiBase": "https://api.example.com" },
+    "local": { "apiBase": "http://192.168.0.10:8787" },
+    "mock": { "api": "mock" }
+  },
+  "devFlags": ["local", "mock"]
 }
 ```
+
+- `flags`: named profiles of values baked into the app, read through `Flags`:
+  `omni run --flags local,mock --flag verbose=true` (profiles merge left to right,
+  then `--flag`). See `src/cli/platform/AppFlags.swift`.
+- `devFlags`: profiles that must never ship. `omni package` (every store build)
+  refuses them, any value only they set (`--flag api=mock`), and any `http://`
+  or `ws://` value, whatever its profile.
+- `secureScreen`: keeps the screen out of screenshots and the app switcher.
+  Android: `FLAG_SECURE` on the app's windows in a store build (a debuggable
+  build stays capturable, for screenshots and tests). iOS: a plain cover, the
+  launch screen's colour, whenever the app isn't active.
+
+Every Android build turns off Google backup and device transfer
+(`allowBackup`, `dataExtractionRules`), and drops a touch that came through
+another app's window (`filterTouchesWhenObscured`).
+
+Release builds: `omni build` and `omni run` mark the app as a development build;
+anything else, `omni package` included, is a release build (`Flags.isRelease`).
+Only a development build takes `--omni-flag key=value` launch overrides and
+sends cleartext HTTP, and then only to loopback or a private-network address. A
+release build refuses every `http://` URL (`FetchError.insecureURL`). See
+`src/buildinfo/BuildInfo.swift`.
 
 ## Examples
 

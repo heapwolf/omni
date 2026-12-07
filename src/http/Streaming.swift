@@ -21,12 +21,20 @@ public struct StreamingResponse: Sendable {
     public let headers: Headers
     public let url: URL
     public let body: AsyncThrowingStream<Data, any Error>
+    /// Closes the connection, for a reader that stops early on its own.
+    let close: @Sendable () -> Void
 
     public init(status: Int, headers: Headers, url: URL, body: AsyncThrowingStream<Data, any Error>) {
+        self.init(status: status, headers: headers, url: url, body: body, close: {})
+    }
+
+    init(status: Int, headers: Headers, url: URL, body: AsyncThrowingStream<Data, any Error>,
+         close: @escaping @Sendable () -> Void) {
         self.status = status
         self.headers = headers
         self.url = url
         self.body = body
+        self.close = close
     }
 
     public var ok: Bool { (200...299).contains(status) }
@@ -52,12 +60,7 @@ extension HTTPClientTransport: StreamingTransport {
         do {
             return try await URLSessionStreamer.stream(request)
         } catch let error as HTTPError {
-            switch error {
-            case .timedOut: throw FetchError.timedOut
-            case .cancelled: throw FetchError.aborted
-            case .notHTTP: throw FetchError.network("Response was not HTTP")
-            case .transport(let message): throw FetchError.network(message)
-            }
+            throw Self.fetchError(from: error)
         } catch is CancellationError {
             throw FetchError.aborted
         }
@@ -67,7 +70,8 @@ extension HTTPClientTransport: StreamingTransport {
 /// One URLSession and data task per stream, driven by its delegate.
 enum URLSessionStreamer {
     static func stream(_ request: Request) async throws -> StreamingResponse {
-        let delegate = StreamDelegate()
+        try CleartextPolicy.check(request.url)
+        let delegate = StreamDelegate(redirect: request.redirect)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = request.timeout
         // A stream is quiet for as long as it likes once it has started.
@@ -102,7 +106,8 @@ enum URLSessionStreamer {
         for (key, value) in head.allHeaderFields {
             if let name = key as? String, let value = value as? String { headers.append(name, value) }
         }
-        return StreamingResponse(status: head.statusCode, headers: headers, url: head.url ?? request.url, body: body)
+        return StreamingResponse(status: head.statusCode, headers: headers, url: head.url ?? request.url, body: body,
+                                 close: { task.cancel() })
     }
 }
 
@@ -110,10 +115,31 @@ enum URLSessionStreamer {
 /// Its callbacks arrive on the session's queue; the lock makes it safe.
 final class StreamDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private let lock = NSLock()
+    private let redirect: RedirectMode
     private var head: CheckedContinuation<HTTPURLResponse, any Error>?
     private var body: AsyncThrowingStream<Data, any Error>.Continuation?
     /// Chunks that came before the body was attached.
     private var early: [Data] = []
+    /// A redirect refused: what the head fails with.
+    private var refused: HTTPError?
+
+    init(redirect: RedirectMode = .follow) {
+        self.redirect = redirect
+    }
+
+    /// As TransferDelegate: decided before following.
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        let from = response.url ?? task.currentRequest?.url ?? URL(string: "about:blank")!
+        switch RedirectPolicy.decide(from: from, to: request, mode: redirect) {
+        case .success(let next):
+            completionHandler(next)
+        case .failure(let error):
+            lock.withLock { refused = error }
+            completionHandler(nil)
+        }
+    }
 
     func attach(_ continuation: AsyncThrowingStream<Data, any Error>.Continuation) {
         let pending = lock.withLock { () -> [Data] in
@@ -130,11 +156,14 @@ final class StreamDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendabl
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void) {
-        let waiting = lock.withLock { () -> CheckedContinuation<HTTPURLResponse, any Error>? in
+        let (waiting, refused) = lock.withLock { () -> (CheckedContinuation<HTTPURLResponse, any Error>?, HTTPError?) in
             defer { head = nil }
-            return head
+            return (head, self.refused)
         }
-        if let http = response as? HTTPURLResponse {
+        if let refused {
+            waiting?.resume(throwing: refused)
+            completionHandler(.cancel)
+        } else if let http = response as? HTTPURLResponse {
             waiting?.resume(returning: http)
             completionHandler(.allow)
         } else {
@@ -189,16 +218,25 @@ public struct ServerSentEvent: Sendable, Equatable {
 /// a line may end in a chunk after it began, and a character's bytes may be
 /// split. https://html.spec.whatwg.org/multipage/server-sent-events.html
 public struct ServerSentEventParser: Sendable {
+    /// The most one line, or one event's data, may hold.
+    public static let defaultMaxEventBytes = 1024 * 1024
+
+    private let maxEventBytes: Int
     private var pending: [UInt8] = []
     private var event = ""
     private var data: [String] = []
+    private var dataBytes = 0
     private var id: String?
     private var sawCarriageReturn = false
 
-    public init() {}
+    public init(maxEventBytes: Int = ServerSentEventParser.defaultMaxEventBytes) {
+        self.maxEventBytes = maxEventBytes
+    }
 
-    /// The events `chunk` completes.
-    public mutating func feed(_ chunk: Data) -> [ServerSentEvent] {
+    /// The events `chunk` completes. Throws `.responseTooLarge` once a line or
+    /// an event's data passes maxEventBytes: a server that never ends one
+    /// would otherwise fill memory.
+    public mutating func feed(_ chunk: Data) throws -> [ServerSentEvent] {
         var events: [ServerSentEvent] = []
         for byte in chunk {
             // \r\n, \r and \n all end a line; \r\n is one ending, not two.
@@ -210,7 +248,9 @@ public struct ServerSentEventParser: Sendable {
                 sawCarriageReturn = byte == 0x0D
                 if let event = line(String(decoding: pending, as: UTF8.self)) { events.append(event) }
                 pending.removeAll(keepingCapacity: true)
+                if dataBytes > maxEventBytes { throw FetchError.responseTooLarge(limit: maxEventBytes) }
             } else {
+                guard pending.count < maxEventBytes else { throw FetchError.responseTooLarge(limit: maxEventBytes) }
                 pending.append(byte)
             }
         }
@@ -232,7 +272,9 @@ public struct ServerSentEventParser: Sendable {
         }
         switch field {
         case "event": event = String(value)
-        case "data": data.append(String(value))
+        case "data":
+            data.append(String(value))
+            dataBytes += value.utf8.count + 1
         case "id" where !value.contains("\0"): id = String(value)
         default: break
         }
@@ -244,6 +286,7 @@ public struct ServerSentEventParser: Sendable {
         defer {
             event = ""
             data = []
+            dataBytes = 0
         }
         guard !data.isEmpty else { return nil }
         return ServerSentEvent(event: event.isEmpty ? "message" : event, data: data.joined(separator: "\n"), id: id)
@@ -264,10 +307,12 @@ public func serverSentEvents(_ url: String, _ options: RequestInit = RequestInit
             var parser = ServerSentEventParser()
             do {
                 for try await chunk in response.body {
-                    for event in parser.feed(chunk) { continuation.yield(event) }
+                    for event in try parser.feed(chunk) { continuation.yield(event) }
                 }
                 continuation.finish()
             } catch {
+                // An event past its limit: nothing more is read.
+                response.close()
                 continuation.finish(throwing: error)
             }
         }

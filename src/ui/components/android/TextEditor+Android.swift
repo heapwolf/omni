@@ -23,6 +23,7 @@ extension TextEditor {
 
     @MainActor public func unmountNative(_ view: NativeView) {
         omni_jni_detach_text_field(OmniAndroid.env, view)
+        OmniAndroid.forgetFocus(view)
         textEditorHandlerRegistry.removeValue(forKey: view)
     }
 

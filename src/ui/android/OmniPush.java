@@ -27,12 +27,14 @@ import android.util.Base64;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -40,19 +42,23 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+
 /// OmniPush on Android: Google Play services' push, with no Google library. Platform APIs only:
 ///
 /// 1. An installation, by REST: Firebase Installations' API (firebaseinstallations.googleapis.com),
-///    which Play services needs to issue a token. Its id and refresh token stay in this app's own
-///    preferences.
+///    which Play services needs to issue a token. Its id and refresh token stay in this app's
+///    no-backup files: this install's, never restored to another.
 /// 2. The token, from Play services on the device: a bound service and a Messenger, as Google's
 ///    own messaging library asks (com.google.android.gms.cloudmessaging.Rpc, with the fields of
 ///    com.google.firebase.messaging.GmsRpc). Not a published interface; a failure is "unavailable".
 /// 3. Delivery: Receiver, which only Play services can reach (the manifest's
 ///    com.google.android.c2dm.permission.SEND, a permission only it holds). The server sends data
 ///    only, a title and a body, so Play services never shows anything itself: Receiver shows it,
-///    and a tap opens the app with the push's data (OmniEventBridge.deliverIntent hands it to
-///    Swift). While the app is open and listening (OmniPush's onReceive), Receiver hands it to the
+///    and a tap opens the app with the push's data, signed (tapKey), so another app starting
+///    MainActivity can't pass off a push of its own (OmniEventBridge.deliverIntent checks it and
+///    hands it to Swift). While the app is open and listening (OmniPush's onReceive), Receiver hands it to the
 ///    app instead.
 ///
 /// The project's ids come from omni.json's `push`, as manifest meta-data. Without them, or without
@@ -76,6 +82,11 @@ public final class OmniPush {
 
     /// The intent extra a notification's tap carries its push in, as JSON.
     static final String EXTRA = "omni.push";
+    /// Beside it: its HMAC-SHA256 under tapKey, base64.
+    static final String SIGNATURE = "omni.push.signature";
+    /// In getNoBackupFilesDir(): the installation, and the tap key.
+    static final String INSTALLATION_FILE = "omni.push.installation";
+    static final String TAP_KEY_FILE = "omni.push.tap-key";
     /// The app's: Swift listens for pushes while open (Push.onReceive).
     static volatile boolean listening;
     /// MainActivity's onStart and onStop.
@@ -151,9 +162,9 @@ public final class OmniPush {
 
     /// {id, auth token}: the installation kept, with a fresh auth token, or a new one.
     private static String[] installation(Context context, Config config) throws Exception {
-        SharedPreferences preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE);
         String base = "https://firebaseinstallations.googleapis.com/v1/projects/" + config.project + "/installations";
-        String id = preferences.getString("id", null), refresh = preferences.getString("refresh", null);
+        String[] kept = storedInstallation(context);
+        String id = kept == null ? null : kept[0], refresh = kept == null ? null : kept[1];
         if (id != null && refresh != null) {
             JSONObject ask = new JSONObject().put("installation",
                     new JSONObject().put("sdkVersion", INSTALLATIONS_SDK).put("appId", config.app));
@@ -167,8 +178,36 @@ public final class OmniPush {
         Answer answer = post(context, config, base, ask, null);
         if (!answer.ok()) throw new IOException("installations answered " + answer.status);
         id = answer.json.getString("fid");
-        preferences.edit().putString("id", id).putString("refresh", answer.json.getString("refreshToken")).apply();
+        storeInstallation(context, id, answer.json.getString("refreshToken"));
         return new String[] { id, answer.json.getJSONObject("authToken").getString("token") };
+    }
+
+    /// {id, refresh token}, or null. Older builds kept them in preferences, which a backup takes:
+    /// moved out the first time.
+    private static String[] storedInstallation(Context context) throws Exception {
+        File file = new File(context.getNoBackupFilesDir(), INSTALLATION_FILE);
+        if (file.exists()) {
+            JSONObject kept = new JSONObject(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
+            return new String[] { kept.optString("id", null), kept.optString("refresh", null) };
+        }
+        SharedPreferences preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE);
+        String id = preferences.getString("id", null), refresh = preferences.getString("refresh", null);
+        if (id == null || refresh == null) return null;
+        storeInstallation(context, id, refresh);
+        preferences.edit().remove("id").remove("refresh").apply();
+        return new String[] { id, refresh };
+    }
+
+    private static void storeInstallation(Context context, String id, String refresh) throws Exception {
+        byte[] json = new JSONObject().put("id", id).put("refresh", refresh).toString().getBytes(StandardCharsets.UTF_8);
+        write(new File(context.getNoBackupFilesDir(), INSTALLATION_FILE), json);
+    }
+
+    /// Whole or not at all: written beside, then renamed over.
+    private static void write(File file, byte[] bytes) throws IOException {
+        File temporary = new File(file.getPath() + ".new");
+        Files.write(temporary.toPath(), bytes);
+        if (!temporary.renameTo(file)) throw new IOException("couldn't write " + file.getName());
     }
 
     /// An installation id: 22 characters of base64url, its first four bits 0111.
@@ -358,7 +397,9 @@ public final class OmniPush {
         }
         int tag = id != null ? id.hashCode() : (int) System.currentTimeMillis();
         Intent open = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
-        if (open != null) open.putExtra(EXTRA, push);
+        String signature = sign(context, push);
+        // Unsigned (no key could be made), a tap would be dropped: it just opens the app.
+        if (open != null && signature != null) open.putExtra(EXTRA, push).putExtra(SIGNATURE, signature);
         // Its own request code: each notification's tap keeps its own push.
         PendingIntent tap = open == null ? null
                 : PendingIntent.getActivity(context, tag, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
@@ -371,6 +412,47 @@ public final class OmniPush {
                 .setContentIntent(tap)
                 .build();
         manager.notify(tag, notification);
+    }
+
+    // MARK: Taps
+
+    /// A random key of this install's, made the first time, in no-backup files: a backup or a new
+    /// phone never has it. On disk, not in memory: a tap can come after the process has gone.
+    private static synchronized byte[] tapKey(Context context) throws IOException {
+        File file = new File(context.getNoBackupFilesDir(), TAP_KEY_FILE);
+        if (file.exists()) {
+            byte[] key = Files.readAllBytes(file.toPath());
+            if (key.length == 32) return key;
+        }
+        byte[] key = new byte[32];
+        new SecureRandom().nextBytes(key);
+        write(file, key);
+        return key;
+    }
+
+    private static byte[] mac(Context context, String push) throws Exception {
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(tapKey(context), "HmacSHA256"));
+        return mac.doFinal(push.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /// The signature a notification's tap carries; null if the key can't be had.
+    static String sign(Context context, String push) {
+        try {
+            return Base64.encodeToString(mac(context, push), Base64.NO_WRAP);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /// Whether `signature` is this install's for `push`, compared in constant time.
+    static boolean verify(Context context, String push, String signature) {
+        if (push == null || signature == null) return false;
+        try {
+            return MessageDigest.isEqual(mac(context, push), Base64.decode(signature, Base64.NO_WRAP));
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private static String channelName(Context context) {

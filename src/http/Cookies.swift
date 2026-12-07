@@ -65,8 +65,13 @@ public struct Cookie: Sendable, Equatable, Codable {
             let value = pieces.count > 1 ? pieces[1] : ""
             switch key {
             case "domain" where !value.isEmpty:
-                cookie.domain = (value.hasPrefix(".") ? String(value.dropFirst()) : value).lowercased()
-                cookie.includesSubdomains = true
+                // Only the host's own domain or one above it (RFC 6265 5.1.3),
+                // never a bare TLD, and never for an IP address. A cookie with
+                // a Domain it may not set is ignored, as 5.3 says.
+                let domain = (value.hasPrefix(".") ? String(value.dropFirst()) : value).lowercased()
+                guard Self.mayScope(host: host.lowercased(), to: domain) else { return nil }
+                cookie.domain = domain
+                cookie.includesSubdomains = !Self.isIPAddress(domain)
             case "path" where value.hasPrefix("/"):
                 cookie.path = value
             case "max-age":
@@ -80,6 +85,22 @@ public struct Cookie: Sendable, Equatable, Codable {
             }
         }
         self = cookie
+    }
+
+    /// Whether a response from `host` may set a cookie for `domain`.
+    static func mayScope(host: String, to domain: String) -> Bool {
+        if domain == host { return true }
+        // An IP address matches only itself.
+        if isIPAddress(host) || isIPAddress(domain) { return false }
+        // No public-suffix list: a single label (com, localhost) is refused.
+        guard domain.contains("."), !domain.hasSuffix("."), !domain.hasPrefix(".") else { return false }
+        return host.hasSuffix("." + domain)
+    }
+
+    static func isIPAddress(_ host: String) -> Bool {
+        if host.contains(":") { return true }
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        return parts.count == 4 && parts.allSatisfy { UInt8($0) != nil }
     }
 
     private static func httpDate(_ text: String) -> Date? {
