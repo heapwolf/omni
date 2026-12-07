@@ -83,7 +83,14 @@ extension OmniAndroid {
         omni_jni_focus_field(env, view, wanted ? 1 : 0)
     }
 
-    @MainActor static func forgetFocus(_ view: NativeView) { focusStates.removeValue(forKey: view) }
+    /// The listener detached and the handler silenced before the state goes: the Java side holds a raw
+    /// pointer to the handler, and a field that left the screen still gets focus events (the posted
+    /// requestFocus, a clearFocus on removal), which dispatched into freed memory and crashed.
+    @MainActor static func forgetFocus(_ view: NativeView) {
+        guard let state = focusStates.removeValue(forKey: view) else { return }
+        state.handler.action = { _ in }
+        omni_jni_detach_focus_change(env, view)
+    }
 
     /// An EditText as a plain field, as on iOS: no underline, no inset of its
     /// own, and the scheme's text and hint colours until a .foregroundColor's.

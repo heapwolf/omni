@@ -68,6 +68,7 @@ void omni_jni_set_alpha(JNIEnv *env, jobject view, float alpha);
 void omni_jni_set_transform(JNIEnv *env, jobject view, float x, float y, float scale);
 /// A field's focus changes, to an EventHandlerBool; and focus given or taken from Swift.
 void omni_jni_attach_focus_change(JNIEnv *env, jobject view, void* swift_ptr);
+void omni_jni_detach_focus_change(JNIEnv *env, jobject view);
 void omni_jni_focus_field(JNIEnv *env, jobject view, int focus);
 /// 1 when the system is in dark mode.
 int omni_jni_is_night_mode(JNIEnv *env);
