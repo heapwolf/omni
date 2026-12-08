@@ -231,4 +231,10 @@ char*    omni_jni_attest_token(const char *requestHash);
 char*    omni_jni_push_token(int prompting);
 void     omni_jni_push_set(const char *what, int value);
 
+// OmniLiveness (src/ui/android/OmniLiveness.java).
+int      omni_jni_liveness_open(int64_t handle, int width, int height, int fps, int bitRate, const char *closeLabel);
+void     omni_jni_liveness_overlay(int64_t handle, const char *prompt, int hasOval, double left, double top,
+                                     double width, double height, double progress, int wash, int washBefore, double wipe);
+void     omni_jni_liveness_command(int64_t handle, const char *what);
+
 #endif // OMNI_JNIBRIDGE_H

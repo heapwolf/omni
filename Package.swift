@@ -17,6 +17,7 @@ let package = Package(
     .library(name: "OmniKeychain", targets: ["OmniKeychain"]),
     .library(name: "OmniCamera", targets: ["OmniCamera"]),
     .library(name: "OmniPush", targets: ["OmniPush"]),
+    .library(name: "OmniLiveness", targets: ["OmniLiveness"]),
     // The end-to-end test agent. For a test build only: a shipped app never links it.
     .library(name: "OmniProbe", targets: ["OmniProbe"]),
 
@@ -59,6 +60,7 @@ let package = Package(
         "android/OmniWebView.java", "android/OmniSymbol.java",
         "android/OmniDeviceKey.java", "android/OmniApprovalKey.java",
         "android/OmniPush.java", "android/OmniVideoView.java",
+        "android/OmniLiveness.java",
       ],
       swiftSettings: [.swiftLanguageMode(.v6)]
     ),
@@ -101,6 +103,18 @@ let package = Package(
         .target(name: "CAndroid", condition: .when(platforms: [.android]))
       ],
       path: "src/camera",
+      swiftSettings: [.swiftLanguageMode(.v6)]
+    ),
+
+    // Security: a liveness check's capture, beside attestation (OmniKeychain): the live face, the
+    // recording in chunks, the guide over it (src/liveness/Liveness.swift). The check itself is the app's.
+    // iOS and Android; Android's Java is src/ui/android/OmniLiveness.java.
+    .target(
+      name: "OmniLiveness",
+      dependencies: [
+        .target(name: "CAndroid", condition: .when(platforms: [.android]))
+      ],
+      path: "src/liveness",
       swiftSettings: [.swiftLanguageMode(.v6)]
     ),
 
@@ -172,6 +186,12 @@ let package = Package(
         path: "tests/OmniDataTests",
         swiftSettings: [.swiftLanguageMode(.v6)]
     ), */
+    .testTarget(
+      name: "OmniLivenessTests",
+      dependencies: ["OmniLiveness"],
+      path: "tests/OmniLivenessTests",
+      swiftSettings: [.swiftLanguageMode(.v6)]
+    ),
     .testTarget(
       name: "OmniCameraTests",
       dependencies: ["OmniCamera"],

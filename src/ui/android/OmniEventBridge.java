@@ -2592,6 +2592,11 @@ public class OmniEventBridge {
             OmniPush.permissionResult(grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED);
             return;
         }
+        // OmniLiveness's: its screen waits on it.
+        if (requestCode == OmniLiveness.PERMISSION_REQUEST) {
+            OmniLiveness.permissionResult(grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED);
+            return;
+        }
         long ptr = pendingPermissionPtr;
         pendingPermissionPtr = 0;
         if (ptr == 0) return;

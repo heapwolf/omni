@@ -78,9 +78,11 @@ Take only what you use.
 | -------------- | --------------------------------- |
 | `OmniUI`       | Views, state, navigation          |
 | `OmniData`     | SwiftData-style models on SQLite  |
-| `OmniHTTP`     | `fetch`                           |
-| `OmniKeychain` | Secrets, device and Face ID keys  |
+| `OmniHTTP`     | `fetch`, WebSocket                |
+| `OmniKeychain` | Secrets, device and Face ID keys, attestation |
+| `OmniLiveness` | A liveness check's capture: the live face, its recording, the guide |
 | `OmniCamera`   | Capture, photo picker             |
+| `OmniPush`     | Push token and notifications      |
 | `OmniProbe`    | End-to-end tests. Never shipped.  |
 
 ```swift

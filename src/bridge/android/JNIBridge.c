@@ -2399,4 +2399,88 @@ JNIEXPORT void JNICALL Java_com_omni_OmniWebView_dispatchWebState(JNIEnv *env, j
     omni_swift_web_state((void*)(intptr_t)ptr, (int)progress, (int)canGoBack, (int)canGoForward);
 }
 
+
+// MARK: OmniLiveness (src/ui/android/OmniLiveness.java, src/liveness/android/Liveness+Android.swift)
+
+// Weak, as OmniPush's: in OmniLiveness, which an app may not link. Without it NULL, and Java's word is dropped.
+extern void omni_liveness_event(int64_t handle, int32_t kind) __attribute__((weak));
+extern void omni_liveness_faces(int64_t handle, int32_t count, double x, double y, double eyes) __attribute__((weak));
+extern void omni_liveness_frame(int64_t handle, const uint8_t *bytes, int32_t length, int64_t microseconds,
+                                  int32_t key) __attribute__((weak));
+
+JNIEXPORT void JNICALL Java_com_omni_OmniLiveness_nativeEvent(JNIEnv *env, jclass clazz, jlong handle, jint kind) {
+    if (omni_liveness_event) omni_liveness_event((int64_t)handle, (int32_t)kind);
+}
+
+JNIEXPORT void JNICALL Java_com_omni_OmniLiveness_nativeFaces(JNIEnv *env, jclass clazz, jlong handle, jint count,
+                                                                jdouble x, jdouble y, jdouble eyes) {
+    if (omni_liveness_faces) omni_liveness_faces((int64_t)handle, (int32_t)count, x, y, eyes);
+}
+
+JNIEXPORT void JNICALL Java_com_omni_OmniLiveness_nativeFrame(JNIEnv *env, jclass clazz, jlong handle,
+                                                                jbyteArray data, jlong microseconds, jboolean key) {
+    if (!omni_liveness_frame || !data) return;
+    jsize length = (*env)->GetArrayLength(env, data);
+    jbyte *bytes = (*env)->GetByteArrayElements(env, data, NULL);
+    if (!bytes) return;
+    omni_liveness_frame((int64_t)handle, (const uint8_t *)bytes, (int32_t)length, (int64_t)microseconds, key ? 1 : 0);
+    (*env)->ReleaseByteArrayElements(env, data, bytes, JNI_ABORT);
+}
+
+/// OmniLiveness.open: 1 if its screen is up, 0 with no front camera or no activity. On the main thread.
+int omni_jni_liveness_open(int64_t handle, int width, int height, int fps, int bitRate, const char *closeLabel) {
+    JNIEnv *env = omni_get_env();
+    if (!env || !global_activity) return 0;
+    jclass clazz = omni_jni_app_class(env, "com/omni/OmniLiveness");
+    jmethodID open = clazz ? (*env)->GetStaticMethodID(env, clazz, "open",
+        "(Landroid/app/Activity;JIIIILjava/lang/String;)Z") : NULL;
+    omni_jni_clear_pending(env);
+    int result = 0;
+    if (open) {
+        jstring label = (*env)->NewStringUTF(env, closeLabel ? closeLabel : "");
+        result = (*env)->CallStaticBooleanMethod(env, clazz, open, global_activity, (jlong)handle, (jint)width,
+                                                 (jint)height, (jint)fps, (jint)bitRate, label) ? 1 : 0;
+        if ((*env)->ExceptionCheck(env)) result = 0;
+        omni_jni_clear_pending(env);
+        (*env)->DeleteLocalRef(env, label);
+    }
+    if (clazz) (*env)->DeleteLocalRef(env, clazz);
+    return result;
+}
+
+/// OmniLiveness.overlay: what's drawn over the picture. `wash` and `washBefore` are 0xRRGGBB, or -1.
+void omni_jni_liveness_overlay(int64_t handle, const char *prompt, int hasOval, double left, double top,
+                                 double width, double height, double progress, int wash, int washBefore, double wipe) {
+    JNIEnv *env = omni_get_env();
+    if (!env) return;
+    jclass clazz = omni_jni_app_class(env, "com/omni/OmniLiveness");
+    jmethodID overlay = clazz ? (*env)->GetStaticMethodID(env, clazz, "overlay",
+        "(JLjava/lang/String;ZDDDDDIID)V") : NULL;
+    omni_jni_clear_pending(env);
+    if (overlay) {
+        jstring text = (*env)->NewStringUTF(env, prompt ? prompt : "");
+        (*env)->CallStaticVoidMethod(env, clazz, overlay, (jlong)handle, text, (jboolean)(hasOval ? JNI_TRUE : JNI_FALSE),
+                                     left, top, width, height, progress, (jint)wash, (jint)washBefore, wipe);
+        omni_jni_clear_pending(env);
+        (*env)->DeleteLocalRef(env, text);
+    }
+    if (clazz) (*env)->DeleteLocalRef(env, clazz);
+}
+
+/// OmniLiveness.command: "start", "finish" or "close".
+void omni_jni_liveness_command(int64_t handle, const char *what) {
+    JNIEnv *env = omni_get_env();
+    if (!env) return;
+    jclass clazz = omni_jni_app_class(env, "com/omni/OmniLiveness");
+    jmethodID command = clazz ? (*env)->GetStaticMethodID(env, clazz, "command", "(JLjava/lang/String;)V") : NULL;
+    omni_jni_clear_pending(env);
+    if (command) {
+        jstring name = (*env)->NewStringUTF(env, what);
+        (*env)->CallStaticVoidMethod(env, clazz, command, (jlong)handle, name);
+        omni_jni_clear_pending(env);
+        (*env)->DeleteLocalRef(env, name);
+    }
+    if (clazz) (*env)->DeleteLocalRef(env, clazz);
+}
+
 #endif // __ANDROID__
