@@ -69,7 +69,7 @@ final class WebSocketTests: XCTestCase {
             if case .closed = event { closed.fulfill() }
         }
         await fulfillment(of: [closed], timeout: 10)
-        XCTAssertEqual(events, [.closed(opened: false, serverDate: nil)])
+        XCTAssertEqual(events, [.closed(opened: false, serverDate: nil, code: nil, reason: nil)])
         socket.close()
     }
 

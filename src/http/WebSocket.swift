@@ -13,9 +13,10 @@ public final class WebSocket: NSObject, URLSessionWebSocketDelegate, @unchecked 
         /// The handshake is done. The server's clock, if its answer had a Date.
         case opened(serverDate: Date?)
         case message(Data)
-        /// It ended: whether it had opened, and the server's clock if its answer said it (a refused
-        /// handshake's Date says how far the phone's clock is off).
-        case closed(opened: Bool, serverDate: Date?)
+        /// It ended: whether it had opened, the server's clock if its answer said it (a refused
+        /// handshake's Date says how far the phone's clock is off), and the close frame's code and
+        /// reason if one came (none when the connection just dropped).
+        case closed(opened: Bool, serverDate: Date?, code: Int?, reason: String?)
     }
 
     private let onEvent: @MainActor (Event) -> Void
@@ -24,6 +25,8 @@ public final class WebSocket: NSObject, URLSessionWebSocketDelegate, @unchecked 
     private var task: URLSessionWebSocketTask?
     private var opened = false
     private var ended = false
+    private var closeCode: Int?
+    private var closeReason: String?
 
     /// Opens at once. `headers` go on the handshake.
     @MainActor public init(url: URL, headers: [(name: String, value: String)] = [], onEvent: @escaping @MainActor (Event) -> Void) {
@@ -76,12 +79,16 @@ public final class WebSocket: NSObject, URLSessionWebSocketDelegate, @unchecked 
     }
 
     private func end() {
-        let (first, wasOpen) = lock.withLock { () -> (Bool, Bool) in
+        let (first, wasOpen, code, reason) = lock.withLock { () -> (Bool, Bool, Int?, String?) in
             defer { ended = true }
-            return (!ended, opened)
+            return (!ended, opened, closeCode, closeReason)
         }
         guard first else { return }
-        let event = Event.closed(opened: wasOpen, serverDate: Self.serverDate(task?.response))
+        // The close frame as the task read it, if the delegate hasn't said yet.
+        let frameCode = task.flatMap { $0.closeCode == .invalid ? nil : $0.closeCode.rawValue }
+        let frameReason = task?.closeReason.map { String(decoding: $0, as: UTF8.self) }
+        let event = Event.closed(opened: wasOpen, serverDate: Self.serverDate(task?.response),
+                                 code: code ?? frameCode, reason: reason ?? frameReason)
         DispatchQueue.main.async { MainActor.assumeIsolated { self.onEvent(event) } }
         session?.finishTasksAndInvalidate()
     }
@@ -93,6 +100,10 @@ public final class WebSocket: NSObject, URLSessionWebSocketDelegate, @unchecked 
 
     public func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask,
                            didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
+        lock.withLock {
+            self.closeCode = closeCode == .invalid ? nil : closeCode.rawValue
+            self.closeReason = reason.map { String(decoding: $0, as: UTF8.self) }
+        }
         end()
     }
 
