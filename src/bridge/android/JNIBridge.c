@@ -2467,6 +2467,24 @@ void omni_jni_liveness_overlay(int64_t handle, const char *prompt, int hasOval, 
     if (clazz) (*env)->DeleteLocalRef(env, clazz);
 }
 
+/// OmniLiveness.style: the look, straight after open. Colours are 0xRRGGBB; `family` may be NULL.
+void omni_jni_liveness_style(int64_t handle, int background, int ink, int track, int progress, double ringWidth,
+                               const char *family) {
+    JNIEnv *env = omni_get_env();
+    if (!env) return;
+    jclass clazz = omni_jni_app_class(env, "com/omni/OmniLiveness");
+    jmethodID style = clazz ? (*env)->GetStaticMethodID(env, clazz, "style", "(JIIIIDLjava/lang/String;)V") : NULL;
+    omni_jni_clear_pending(env);
+    if (style) {
+        jstring name = family ? (*env)->NewStringUTF(env, family) : NULL;
+        (*env)->CallStaticVoidMethod(env, clazz, style, (jlong)handle, (jint)background, (jint)ink, (jint)track,
+                                     (jint)progress, ringWidth, name);
+        omni_jni_clear_pending(env);
+        if (name) (*env)->DeleteLocalRef(env, name);
+    }
+    if (clazz) (*env)->DeleteLocalRef(env, clazz);
+}
+
 /// OmniLiveness.command: "start", "finish" or "close".
 void omni_jni_liveness_command(int64_t handle, const char *what) {
     JNIEnv *env = omni_get_env();

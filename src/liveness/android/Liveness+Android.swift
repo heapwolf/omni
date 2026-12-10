@@ -19,6 +19,14 @@ let platformLiveCameraAvailable = true
         AndroidLiveCamera.open[camera.handle] = nil
         return nil
     }
+    let s = options.style
+    if let family = s.fontFamily {
+        omni_jni_liveness_style(camera.handle, Int32(s.background), Int32(s.ink), Int32(s.track), Int32(s.progress),
+                                  s.ringWidth, family)
+    } else {
+        omni_jni_liveness_style(camera.handle, Int32(s.background), Int32(s.ink), Int32(s.track), Int32(s.progress),
+                                  s.ringWidth, nil)
+    }
     camera.update(overlay)
     return camera
 }

@@ -13,8 +13,6 @@ import android.graphics.Color;
 import android.graphics.ImageFormat;
 import android.graphics.Paint;
 import android.graphics.Path;
-import android.graphics.PathMeasure;
-import android.graphics.PorterDuff;
 import android.graphics.RectF;
 import android.graphics.SurfaceTexture;
 import android.hardware.camera2.CameraAccessException;
@@ -48,7 +46,6 @@ import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
-import android.widget.ImageButton;
 import android.widget.TextView;
 import java.nio.ByteBuffer;
 import java.nio.ShortBuffer;
@@ -108,6 +105,19 @@ public final class OmniLiveness {
         camera.washView.invalidate();
     }
 
+    /// The look, straight after `open`: colours 0xRRGGBB, the ring's width in dp, the prompt's family or null.
+    public static void style(long handle, int background, int ink, int track, int near, double ringWidth, String fontFamily) {
+        OmniLiveness camera = open.get(handle);
+        if (camera == null) return;
+        camera.background = background;
+        camera.ink = ink;
+        camera.track = track;
+        camera.near = near;
+        camera.ringWidth = (float) ringWidth;
+        camera.fontFamily = fontFamily == null || fontFamily.isEmpty() ? null : fontFamily;
+        if (camera.screen != null) camera.screen.restyle();
+    }
+
     /// "start" (recording, from the next frame), "finish" (its last frames, then FINISHED), "close".
     public static void command(long handle, String what) {
         OmniLiveness camera = open.get(handle);
@@ -155,6 +165,14 @@ public final class OmniLiveness {
     private int wash = -1, washBefore = -1;
     private float wipe = 1;
 
+    // The look (LiveStyle, src/liveness/Liveness.swift): colours 0xRRGGBB, the ring's width in dp.
+    private int background = 0xFFFFFF, ink = 0x000000, track = 0xC7C7CC, near = 0x34C759;
+    private float ringWidth = 4;
+    private String fontFamily;
+    /// Where the picture is on the screen, from the last layout: the oval is drawn in it.
+    private final RectF picture = new RectF();
+    private Screen screen;
+
     private HandlerThread cameraThread, framesThread, facesThread;
     private Handler cameraHandler, framesHandler, facesHandler;
     private CameraDevice device;
@@ -192,7 +210,7 @@ public final class OmniLiveness {
         if (cameraId == null) return false;
         open.put(handle, this);
 
-        Screen screen = new Screen(activity);
+        screen = new Screen(activity);
         dialog = new Dialog(activity, android.R.style.Theme_DeviceDefault_Light_NoActionBar_Fullscreen);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         dialog.setContentView(screen);
@@ -382,6 +400,18 @@ public final class OmniLiveness {
             format.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
             format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
             codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_VP8);
+            // Held to `bitRate` where the encoder can be: by default some budget phones' VP8 runs well
+            // over it, and the recording is streamed as it's made, so more bytes than the network
+            // carries leave the stream behind the camera.
+            try {
+                MediaCodecInfo.EncoderCapabilities caps = codec.getCodecInfo()
+                    .getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_VP8).getEncoderCapabilities();
+                if (caps.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)) {
+                    format.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR);
+                }
+            } catch (RuntimeException ignored) {
+                // No capabilities to read: the encoder's own mode.
+            }
             codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
             codec.start();
         } catch (Exception e) {
@@ -640,26 +670,34 @@ public final class OmniLiveness {
                                                     activity.getResources().getDisplayMetrics()));
     }
 
-    /// The recording's shape, as wide as fits, centred: a fraction of one is of the other.
-    private RectF pictureFrame(int screenWidth, int screenHeight) {
+    /// The screen's parts, as LiveLayout (src/liveness/Liveness.swift) places them, in pixels: the close
+    /// button at the top, the prompt below it, the picture in what's left, centred and kept clear of the
+    /// prompt. Keep the two the same.
+    private static final float SIDE = 16, CLOSE = 44, PROMPT = 64, GAP = 12;
+
+    private RectF pictureFrame(int screenWidth, int screenHeight, int top, int bottom) {
         float aspect = (float) width / height;
-        float w = Math.min(screenWidth, screenHeight * aspect), h = w / aspect;
-        float left = (screenWidth - w) / 2, top = (screenHeight - h) / 2;
-        return new RectF(left, top, left + w, top + h);
+        float pictureTop = top + dp(8) + dp(CLOSE) + dp(4) + dp(PROMPT) + dp(GAP);
+        float room = Math.max(0, screenHeight - bottom - dp(SIDE) - pictureTop);
+        float w = Math.max(0, Math.min(screenWidth, room * aspect)), h = w / aspect;
+        float left = (screenWidth - w) / 2, y = pictureTop + (room - h) / 2;
+        return new RectF(left, y, left + w, y + h);
     }
 
+    /// `r`, in the recording's pixels, on the screen.
     private RectF onScreen(RectF r, RectF frame) {
         float scale = frame.width() / width;
         return new RectF(frame.left + r.left * scale, frame.top + r.top * scale,
                          frame.left + r.right * scale, frame.top + r.bottom * scale);
     }
 
+    private static int opaque(int rgb) { return 0xFF000000 | (rgb & 0xFFFFFF); }
+
     private final class Screen extends FrameLayout {
-        private final ImageButton closeButton;
+        private final Close closeButton;
 
         Screen(Context context) {
             super(context);
-            setBackgroundColor(Color.WHITE);
             preview = new TextureView(context);
             addView(preview);
             guide = new Guide(context);
@@ -667,18 +705,25 @@ public final class OmniLiveness {
             washView = new Wash(context);
             addView(washView);
             prompt = new TextView(context);
-            prompt.setTextColor(Color.BLACK);
             prompt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
             prompt.setGravity(Gravity.CENTER);
+            prompt.setMaxLines(2);
             prompt.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             addView(prompt);
-            closeButton = new ImageButton(context);
-            closeButton.setImageResource(android.R.drawable.ic_menu_close_clear_cancel);
-            closeButton.setColorFilter(Color.BLACK, PorterDuff.Mode.SRC_IN);
-            closeButton.setBackgroundColor(Color.TRANSPARENT);
+            closeButton = new Close(context);
             closeButton.setContentDescription(closeLabel);
             closeButton.setOnClickListener(view -> say(CANCELLED));
             addView(closeButton);
+            restyle();
+        }
+
+        /// The look, again: on opening, and when `style` comes.
+        void restyle() {
+            setBackgroundColor(opaque(background));
+            prompt.setTextColor(opaque(ink));
+            OmniEventBridge.setTypeface(prompt, fontFamily, 600, false, false);
+            closeButton.invalidate();
+            guide.invalidate();
         }
 
         private int topInset() {
@@ -686,65 +731,92 @@ public final class OmniLiveness {
             return insets == null ? 0 : insets.getSystemWindowInsetTop();
         }
 
+        private int bottomInset() {
+            WindowInsets insets = getRootWindowInsets();
+            return insets == null ? 0 : insets.getSystemWindowInsetBottom();
+        }
+
         @Override protected void onMeasure(int widthSpec, int heightSpec) {
             int w = MeasureSpec.getSize(widthSpec), h = MeasureSpec.getSize(heightSpec);
             setMeasuredDimension(w, h);
-            RectF frame = pictureFrame(w, h);
+            RectF frame = pictureFrame(w, h, topInset(), bottomInset());
             preview.measure(exactly(Math.round(frame.width())), exactly(Math.round(frame.height())));
             guide.measure(exactly(w), exactly(h));
             washView.measure(exactly(w), exactly(h));
-            prompt.measure(exactly(Math.max(0, w - dp(48))), exactly(dp(64)));
-            closeButton.measure(exactly(dp(44)), exactly(dp(44)));
+            prompt.measure(exactly(Math.max(0, w - 2 * dp(SIDE + 8))), exactly(dp(PROMPT)));
+            closeButton.measure(exactly(dp(CLOSE)), exactly(dp(CLOSE)));
         }
 
         private int exactly(int size) { return MeasureSpec.makeMeasureSpec(size, MeasureSpec.EXACTLY); }
 
         @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
-            int w = r - l, h = b - t;
-            RectF frame = pictureFrame(w, h);
-            preview.layout(Math.round(frame.left), Math.round(frame.top), Math.round(frame.right), Math.round(frame.bottom));
+            int w = r - l, h = b - t, top = topInset();
+            RectF frame = pictureFrame(w, h, top, bottomInset());
+            // The picture on whole pixels, and the guide drawn in the same rectangle, so the two agree.
+            picture.set(Math.round(frame.left), Math.round(frame.top), Math.round(frame.right), Math.round(frame.bottom));
+            preview.layout((int) picture.left, (int) picture.top, (int) picture.right, (int) picture.bottom);
             guide.layout(0, 0, w, h);
             washView.layout(0, 0, w, h);
-            int top = topInset();
-            int promptTop = Math.max(top + dp(56), Math.round(frame.top) + dp(12));
-            prompt.layout(dp(24), promptTop, w - dp(24), promptTop + dp(64));
-            closeButton.layout(dp(12), top + dp(8), dp(56), top + dp(52));
+            int promptBottom = Math.round(picture.top) - dp(GAP);
+            prompt.layout(dp(SIDE + 8), promptBottom - dp(PROMPT), w - dp(SIDE + 8), promptBottom);
+            int closeLeft = dp(SIDE - 4), closeTop = top + dp(8);
+            closeButton.layout(closeLeft, closeTop, closeLeft + dp(CLOSE), closeTop + dp(CLOSE));
+            guide.invalidate();
         }
     }
 
-    /// White but for the oval, its outline, and how near the face is drawn round it.
-    private final class Guide extends View {
-        private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint outline = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint near = new Paint(Paint.ANTI_ALIAS_FLAG);
+    /// The close button: an X in the ink, drawn, as iOS's is a symbol.
+    private final class Close extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
-        Guide(Context context) {
+        Close(Context context) {
             super(context);
-            fill.setColor(Color.WHITE);
-            fill.setStyle(Paint.Style.FILL);
-            outline.setStyle(Paint.Style.STROKE);
-            outline.setStrokeWidth(dp(2.5f));
-            outline.setColor(Color.rgb(199, 199, 204));
-            near.set(outline);
-            near.setColor(Color.rgb(52, 199, 89));
+            setClickable(true);
+            setFocusable(true);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeWidth(dp(2));
         }
 
         @Override protected void onDraw(Canvas canvas) {
-            if (oval == null) return;
-            RectF r = onScreen(oval, pictureFrame(getWidth(), getHeight()));
+            paint.setColor(opaque(ink));
+            float c = getWidth() / 2f, arm = dp(7);
+            canvas.drawLine(c - arm, c - arm, c + arm, c + arm, paint);
+            canvas.drawLine(c - arm, c + arm, c + arm, c - arm, paint);
+        }
+    }
+
+    /// The background but for the oval; the ring round it, outside it, and how near the face is drawn
+    /// over the ring from the top, clockwise.
+    private final class Guide extends View {
+        private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        Guide(Context context) {
+            super(context);
+            fill.setStyle(Paint.Style.FILL);
+            ring.setStyle(Paint.Style.STROKE);
+            ring.setStrokeCap(Paint.Cap.ROUND);
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            if (oval == null || picture.isEmpty()) return;
+            RectF r = onScreen(oval, picture);
+            fill.setColor(opaque(background));
             Path mask = new Path();
             mask.setFillType(Path.FillType.EVEN_ODD);
             mask.addRect(0, 0, getWidth(), getHeight(), Path.Direction.CW);
             mask.addOval(r, Path.Direction.CW);
             canvas.drawPath(mask, fill);
-            canvas.drawOval(r, outline);
+            // Stroked on an oval half its width bigger: wholly outside the hole, the picture's edge its inner edge.
+            float stroke = dp(ringWidth), half = stroke / 2;
+            RectF around = new RectF(r.left - half, r.top - half, r.right + half, r.bottom + half);
+            ring.setStrokeWidth(stroke);
+            ring.setColor(opaque(track));
+            canvas.drawOval(around, ring);
             if (progress > 0) {
-                Path ring = new Path();
-                ring.addOval(r, Path.Direction.CW);
-                PathMeasure measure = new PathMeasure(ring, false);
-                Path part = new Path();
-                measure.getSegment(0, measure.getLength() * progress, part, true);
-                canvas.drawPath(part, near);
+                ring.setColor(opaque(near));
+                canvas.drawArc(around, -90, 360 * progress, false, ring);
             }
         }
     }

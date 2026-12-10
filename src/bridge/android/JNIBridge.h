@@ -235,6 +235,8 @@ void     omni_jni_push_set(const char *what, int value);
 int      omni_jni_liveness_open(int64_t handle, int width, int height, int fps, int bitRate, const char *closeLabel);
 void     omni_jni_liveness_overlay(int64_t handle, const char *prompt, int hasOval, double left, double top,
                                      double width, double height, double progress, int wash, int washBefore, double wipe);
+void     omni_jni_liveness_style(int64_t handle, int background, int ink, int track, int progress, double ringWidth,
+                                   const char *family);
 void     omni_jni_liveness_command(int64_t handle, const char *what);
 
 #endif // OMNI_JNIBRIDGE_H

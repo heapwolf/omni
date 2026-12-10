@@ -40,8 +40,11 @@ public final class WebSocket: NSObject, URLSessionWebSocketDelegate, @unchecked 
         receive()
     }
 
-    @MainActor public func send(_ data: Data) {
+    /// `sent`, if given, is told once the message has gone, or failed to (off the main actor): how
+    /// far behind the socket is.
+    @MainActor public func send(_ data: Data, sent: (@Sendable () -> Void)? = nil) {
         task?.send(.data(data)) { [weak self] error in
+            sent?()
             if error != nil { self?.end() }
         }
     }

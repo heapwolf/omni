@@ -5,6 +5,7 @@
 // the app's guide over it.
 
 import AVFoundation
+import CoreText
 import Foundation
 import UIKit
 import UniformTypeIdentifiers
@@ -56,30 +57,36 @@ final class LiveCameraController: UIViewController, LiveCameraSession {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .white
+        let style = options.style
+        view.backgroundColor = Self.colour(style.background)
         preview.videoGravity = .resizeAspectFill
         view.layer.addSublayer(preview)
-        guide.fillColor = UIColor.white.cgColor
+        guide.fillColor = Self.colour(style.background).cgColor
         guide.fillRule = .evenOdd
         view.layer.addSublayer(guide)
-        for (layer, colour) in [(outline, UIColor.systemGray3), (progress, UIColor.systemGreen)] {
+        for (layer, colour) in [(outline, style.track), (progress, style.progress)] {
             layer.fillColor = nil
-            layer.strokeColor = colour.cgColor
-            layer.lineWidth = 5
+            layer.strokeColor = Self.colour(colour).cgColor
+            layer.lineWidth = CGFloat(style.ringWidth)
+            layer.lineCap = .round
             view.layer.addSublayer(layer)
         }
         washView.isUserInteractionEnabled = false
         washView.isHidden = true
         washView.addSubview(wipeView)
         view.addSubview(washView)
-        prompt.font = .preferredFont(forTextStyle: .title3)
+        prompt.font = Self.promptFont(style.fontFamily)
         prompt.adjustsFontForContentSizeCategory = true
+        prompt.adjustsFontSizeToFitWidth = true
+        prompt.minimumScaleFactor = 0.7
         prompt.textAlignment = .center
-        prompt.numberOfLines = 0
-        prompt.textColor = .black
+        prompt.numberOfLines = 2
+        prompt.textColor = Self.colour(style.ink)
+        prompt.accessibilityTraits = .updatesFrequently
         view.addSubview(prompt)
-        closeButton.setImage(UIImage(systemName: "xmark"), for: .normal)
-        closeButton.tintColor = .black
+        closeButton.setImage(UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold)),
+                             for: .normal)
+        closeButton.tintColor = Self.colour(style.ink)
         closeButton.accessibilityLabel = options.closeLabel
         closeButton.addAction(UIAction { [weak self] _ in self?.emit(.cancelled) }, for: .touchUpInside)
         view.addSubview(closeButton)
@@ -102,20 +109,43 @@ final class LiveCameraController: UIViewController, LiveCameraSession {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        let frame = pictureFrame
-        preview.frame = frame
+        let layout = self.layout
+        // Without implicit animations: the picture's frame and the guide's path move together, or the
+        // picture slides under a guide already in place.
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        preview.frame = Self.cg(layout.picture)
+        CATransaction.commit()
         washView.frame = view.bounds
-        let safe = view.safeAreaInsets
-        closeButton.frame = CGRect(x: 12, y: safe.top + 8, width: 44, height: 44)
-        prompt.frame = CGRect(x: 24, y: max(safe.top + 56, frame.minY + 12), width: view.bounds.width - 48, height: 64)
+        closeButton.frame = Self.cg(layout.close)
+        prompt.frame = Self.cg(layout.prompt)
         render()
     }
 
-    /// The recording's shape, as wide as fits, centred: a fraction of one is of the other.
-    private var pictureFrame: CGRect {
-        let size = view.bounds.size, aspect = CGFloat(options.width) / CGFloat(options.height)
-        let width = min(size.width, size.height * aspect), height = width / aspect
-        return CGRect(x: (size.width - width) / 2, y: (size.height - height) / 2, width: width, height: height)
+    /// The shared layout (Liveness.swift), for this screen.
+    private var layout: LiveLayout {
+        let size = view.bounds.size, safe = view.safeAreaInsets
+        return LiveLayout(width: Double(size.width), height: Double(size.height), top: Double(safe.top),
+                          bottom: Double(safe.bottom), aspect: Double(options.width) / Double(options.height))
+    }
+
+    private static func cg(_ r: LiveRect) -> CGRect { CGRect(x: r.left, y: r.top, width: r.width, height: r.height) }
+
+    /// Semibold in the app's family when it's there (a variable font set by its weight axis), else the
+    /// system's; following the reader's text size, as title 3.
+    private static func promptFont(_ family: String?) -> UIFont {
+        let size: CGFloat = 20
+        var font = UIFont.systemFont(ofSize: size, weight: .semibold)
+        if let family, !UIFont.fontNames(forFamilyName: family).isEmpty {
+            let weightAxis = 0x7767_6874 // 'wght'
+            let descriptor = UIFontDescriptor(fontAttributes: [
+                .family: family,
+                .traits: [UIFontDescriptor.TraitKey.weight: UIFont.Weight.semibold.rawValue],
+                UIFontDescriptor.AttributeName(rawValue: kCTFontVariationAttribute as String): [weightAxis: 600],
+            ])
+            font = UIFont(descriptor: descriptor, size: size)
+        }
+        return UIFontMetrics(forTextStyle: .title3).scaledFont(for: font, maximumPointSize: 28)
     }
 
     private func start() async {
@@ -167,15 +197,18 @@ final class LiveCameraController: UIViewController, LiveCameraSession {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if let oval = overlay.oval {
-            let frame = pictureFrame, scale = frame.width / CGFloat(options.width)
-            let rect = CGRect(x: frame.minX + oval.left * scale, y: frame.minY + oval.top * scale,
-                              width: oval.width * scale, height: oval.height * scale)
+            // One oval for the hole and the ring. The ring is stroked on an oval half its width bigger,
+            // so it lies wholly outside the hole: the picture's edge is the ring's inner edge.
+            let rect = Self.cg(layout.onScreen(oval, recordingWidth: Double(options.width)))
             let path = UIBezierPath(rect: view.bounds)
             path.append(UIBezierPath(ovalIn: rect))
             guide.path = path.cgPath
-            outline.path = UIBezierPath(ovalIn: rect).cgPath
+            let half = CGFloat(options.style.ringWidth) / 2
+            outline.path = Self.ovalFromTop(rect.insetBy(dx: -half, dy: -half))
             progress.path = outline.path
-            progress.strokeEnd = max(0, min(1, overlay.progress))
+            let near = max(0, min(1, overlay.progress))
+            progress.strokeEnd = near
+            progress.isHidden = near == 0
         } else {
             guide.path = nil
             outline.path = nil
@@ -196,6 +229,17 @@ final class LiveCameraController: UIViewController, LiveCameraSession {
 
     private static func colour(_ rgb: [Int]) -> UIColor {
         UIColor(red: CGFloat(rgb[0]) / 255, green: CGFloat(rgb[1]) / 255, blue: CGFloat(rgb[2]) / 255, alpha: 1)
+    }
+
+    private static func colour(_ hex: Int) -> UIColor {
+        colour([(hex >> 16) & 0xFF, (hex >> 8) & 0xFF, hex & 0xFF])
+    }
+
+    /// An oval starting at its top and going clockwise, so the ring fills from the top.
+    private static func ovalFromTop(_ rect: CGRect) -> CGPath {
+        let circle = UIBezierPath(arcCenter: .zero, radius: 1, startAngle: -.pi / 2, endAngle: 1.5 * .pi, clockwise: true)
+        circle.apply(CGAffineTransform(translationX: rect.midX, y: rect.midY).scaledBy(x: rect.width / 2, y: rect.height / 2))
+        return circle.cgPath
     }
 
     static func topViewController() -> UIViewController? {
