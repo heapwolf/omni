@@ -14,9 +14,10 @@ public final class WebSocket: NSObject, URLSessionWebSocketDelegate, @unchecked 
         case opened(serverDate: Date?)
         case message(Data)
         /// It ended: whether it had opened, the server's clock if its answer said it (a refused
-        /// handshake's Date says how far the phone's clock is off), and the close frame's code and
-        /// reason if one came (none when the connection just dropped).
-        case closed(opened: Bool, serverDate: Date?, code: Int?, reason: String?)
+        /// handshake's Date says how far the phone's clock is off), the close frame's code and
+        /// reason if one came (none when the connection just dropped), and the error that ended it
+        /// when one did (a dropped connection says why here; a clean close says nothing).
+        case closed(opened: Bool, serverDate: Date?, code: Int?, reason: String?, error: String?)
     }
 
     private let onEvent: @MainActor (Event) -> Void
@@ -48,7 +49,7 @@ public final class WebSocket: NSObject, URLSessionWebSocketDelegate, @unchecked 
     @MainActor public func send(_ data: Data, sent: (@Sendable () -> Void)? = nil) {
         task?.send(.data(data)) { [weak self] error in
             sent?()
-            if error != nil { self?.end() }
+            if let error { self?.end(error) }
         }
     }
 
@@ -67,8 +68,8 @@ public final class WebSocket: NSObject, URLSessionWebSocketDelegate, @unchecked 
                 receive()
             case .success:
                 receive()
-            case .failure:
-                end()
+            case .failure(let error):
+                end(error)
             }
         }
     }
@@ -78,7 +79,8 @@ public final class WebSocket: NSObject, URLSessionWebSocketDelegate, @unchecked 
         DispatchQueue.main.async { MainActor.assumeIsolated { self.onEvent(event) } }
     }
 
-    private func end() {
+    /// `error`: what ended it, when something did (a dropped connection, a refused handshake).
+    private func end(_ error: Error? = nil) {
         let (first, wasOpen, code, reason) = lock.withLock { () -> (Bool, Bool, Int?, String?) in
             defer { ended = true }
             return (!ended, opened, closeCode, closeReason)
@@ -88,7 +90,8 @@ public final class WebSocket: NSObject, URLSessionWebSocketDelegate, @unchecked 
         let frameCode = task.flatMap { $0.closeCode == .invalid ? nil : $0.closeCode.rawValue }
         let frameReason = task?.closeReason.map { String(decoding: $0, as: UTF8.self) }
         let event = Event.closed(opened: wasOpen, serverDate: Self.serverDate(task?.response),
-                                 code: code ?? frameCode, reason: reason ?? frameReason)
+                                 code: code ?? frameCode, reason: reason ?? frameReason,
+                                 error: error.map { String(describing: $0) })
         DispatchQueue.main.async { MainActor.assumeIsolated { self.onEvent(event) } }
         session?.finishTasksAndInvalidate()
     }
@@ -108,7 +111,7 @@ public final class WebSocket: NSObject, URLSessionWebSocketDelegate, @unchecked 
     }
 
     public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        end()
+        end(error)
     }
 
     /// `Date: Tue, 08 Dec 2026 12:00:00 GMT` (RFC 9110's IMF-fixdate).

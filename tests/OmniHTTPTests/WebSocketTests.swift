@@ -69,7 +69,14 @@ final class WebSocketTests: XCTestCase {
             if case .closed = event { closed.fulfill() }
         }
         await fulfillment(of: [closed], timeout: 10)
-        XCTAssertEqual(events, [.closed(opened: false, serverDate: nil, code: nil, reason: nil)])
+        guard events.count == 1, case .closed(let opened, let serverDate, let code, let reason, let error)? = events.first else {
+            return XCTFail("\(events)")
+        }
+        XCTAssertFalse(opened)
+        XCTAssertNil(serverDate)
+        XCTAssertNil(code)
+        XCTAssertNil(reason)
+        XCTAssertNotNil(error, "a refused connection says what refused it")
         socket.close()
     }
 
