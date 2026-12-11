@@ -24,6 +24,25 @@ public final class WebSocket: NSObject, URLSessionWebSocketDelegate, @unchecked 
     private var task: URLSessionWebSocketTask?
     private var opened = false
     private var ended = false
+    private var _ending: Ending?
+
+    /// How it ended: the close code the server sent with its reason, or the error that ended it.
+    /// A dropped link has no code (1006, "abnormal", is never sent; it means none came).
+    public struct Ending: Sendable, Equatable, CustomStringConvertible {
+        /// The server's close code (1000 normal, 1001 going away, 1008 policy, 1011 server error…), if one came.
+        public let code: Int?
+        public let reason: String?
+        /// The error's domain and code, if one ended it.
+        public let error: String?
+
+        public var description: String {
+            [code.map { "code \($0)" }, reason.flatMap { $0.isEmpty ? nil : "reason \"\($0)\"" }, error.map { "error \($0)" }]
+                .compactMap { $0 }.joined(separator: ", ").ifEmpty("no close code, no error")
+        }
+    }
+
+    /// Set once it has ended (before `closed` is delivered).
+    public var ending: Ending? { lock.withLock { _ending } }
 
     /// Opens at once. `headers` go on the handshake.
     @MainActor public init(url: URL, headers: [(name: String, value: String)] = [], onEvent: @escaping @MainActor (Event) -> Void) {
@@ -45,7 +64,7 @@ public final class WebSocket: NSObject, URLSessionWebSocketDelegate, @unchecked 
     @MainActor public func send(_ data: Data, sent: (@Sendable () -> Void)? = nil) {
         task?.send(.data(data)) { [weak self] error in
             sent?()
-            if error != nil { self?.end() }
+            if let error { self?.end(error) }
         }
     }
 
@@ -64,8 +83,8 @@ public final class WebSocket: NSObject, URLSessionWebSocketDelegate, @unchecked 
                 receive()
             case .success:
                 receive()
-            case .failure:
-                end()
+            case .failure(let error):
+                end(error)
             }
         }
     }
@@ -75,9 +94,11 @@ public final class WebSocket: NSObject, URLSessionWebSocketDelegate, @unchecked 
         DispatchQueue.main.async { MainActor.assumeIsolated { self.onEvent(event) } }
     }
 
-    private func end() {
+    private func end(_ error: (any Error)? = nil) {
+        let ending = Self.ending(of: task, error: error)
         let (first, wasOpen) = lock.withLock { () -> (Bool, Bool) in
             defer { ended = true }
+            if !ended { _ending = ending }
             return (!ended, opened)
         }
         guard first else { return }
@@ -97,7 +118,17 @@ public final class WebSocket: NSObject, URLSessionWebSocketDelegate, @unchecked 
     }
 
     public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        end()
+        end(error)
+    }
+
+    static func ending(of task: URLSessionWebSocketTask?, error: (any Error)?) -> Ending {
+        let code = task.map { $0.closeCode.rawValue }.flatMap { $0 == URLSessionWebSocketTask.CloseCode.invalid.rawValue ? nil : $0 }
+        let reason = task?.closeReason.map { String(decoding: $0, as: UTF8.self) }
+        let failure = (error ?? task?.error).map { error -> String in
+            let ns = error as NSError
+            return "\(ns.domain) \(ns.code)"
+        }
+        return Ending(code: code, reason: reason, error: failure)
     }
 
     /// `Date: Tue, 08 Dec 2026 12:00:00 GMT` (RFC 9110's IMF-fixdate).
@@ -109,4 +140,8 @@ public final class WebSocket: NSObject, URLSessionWebSocketDelegate, @unchecked 
         format.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
         return format.date(from: text)
     }
+}
+
+private extension String {
+    func ifEmpty(_ other: String) -> String { isEmpty ? other : self }
 }

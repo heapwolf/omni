@@ -70,7 +70,19 @@ final class WebSocketTests: XCTestCase {
         }
         await fulfillment(of: [closed], timeout: 10)
         XCTAssertEqual(events, [.closed(opened: false, serverDate: nil)])
+        let ending = try XCTUnwrap(socket.ending, "read by the time closed is said")
+        XCTAssertNil(ending.code, "no server answered, so no close code")
+        XCTAssertNotNil(ending.error, "the error that ended it")
         socket.close()
+    }
+
+    /// What a log line says of each way it ends.
+    func testAnEndingSaysHowItEnded() {
+        typealias Ending = OmniHTTP.WebSocket.Ending
+        XCTAssertEqual(Ending(code: 1000, reason: "", error: nil).description, "code 1000")
+        XCTAssertEqual(Ending(code: 1011, reason: "Internal", error: nil).description, #"code 1011, reason "Internal""#)
+        XCTAssertEqual(Ending(code: nil, reason: nil, error: "NSURLErrorDomain -1005").description, "error NSURLErrorDomain -1005")
+        XCTAssertEqual(Ending(code: nil, reason: nil, error: nil).description, "no close code, no error")
     }
 
     func testTheServersDateIsRead() {
