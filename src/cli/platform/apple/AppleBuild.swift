@@ -48,9 +48,13 @@ public struct AppleBuilder {
 
     /// The product to build. --output defaults to "App", so an unmatched name is
     /// reported against the products that exist rather than guessed at.
+    ///
+    /// Every Apple build runs Xcode's Swift (`xcrun swift`), not the first `swift` on PATH: a
+    /// swift.org toolchain there (swiftly's, which Android builds want) mixes with Xcode's SDKs
+    /// and compiler, and the build fails (`unknown argument: '-target-arch-variant'`).
     func resolveProduct() throws -> String {
         let root = packageRoot()
-        let dump = try Shell.exec("/usr/bin/env",
+        let dump = try Shell.exec("/usr/bin/xcrun",
             ["swift", "package", "dump-package", "--package-path", root])
         guard dump.status == 0,
               let data = dump.output.data(using: .utf8),
@@ -136,7 +140,7 @@ public struct AppleBuilder {
     private func buildMacOS() throws {
         let product = try resolveProduct()
         Console.info("Compiling \(product) for macOS...")
-        let buildCmd = "swift build -c release --product \"\(product)\" --package-path \"\(packageRoot())\""
+        let buildCmd = "xcrun swift build -c release --product \"\(product)\" --package-path \"\(packageRoot())\""
         try Shell.checked(buildCmd, step: "swift build")
 
         Console.info("Packaging into an .app bundle...")
@@ -203,9 +207,9 @@ public struct AppleBuilder {
         --sdk "\(sdkPath)"
         """
 
-        try Shell.checked("swift build \(buildArgs)", step: "swift build")
+        try Shell.checked("xcrun swift build \(buildArgs)", step: "swift build")
 
-        let binDir = try Shell.checked("swift build \(buildArgs) --show-bin-path",
+        let binDir = try Shell.checked("xcrun swift build \(buildArgs) --show-bin-path",
                                        step: "locating the build directory")
         let binaryPath = "\(binDir)/\(product)"
 
@@ -307,9 +311,9 @@ public struct AppleBuilder {
         --sdk "\(sdkPath)"
         """
 
-        try Shell.checked("swift build \(buildArgs)", step: "swift build")
+        try Shell.checked("xcrun swift build \(buildArgs)", step: "swift build")
 
-        let binDir = try Shell.checked("swift build \(buildArgs) --show-bin-path",
+        let binDir = try Shell.checked("xcrun swift build \(buildArgs) --show-bin-path",
                                        step: "locating the build directory")
         let binaryPath = "\(binDir)/\(product)"
 

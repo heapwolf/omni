@@ -187,12 +187,29 @@ struct MacSetup {
     private let fm = FileManager.default
 
     /// Runs with this terminal attached: installers that prompt (sudo,
-    /// Homebrew, xcodes' Apple ID) need it.
+    /// Homebrew, xcodes' Apple ID) need it. Spawned in omni's own process
+    /// group, not through Process: Process puts its child in a group of its
+    /// own, which the terminal treats as background, so sudo printed
+    /// "Password:" but could neither turn echo off nor read what was typed.
+    /// Ctrl-C reaches both, as it does for any foreground command.
     private func interactive(_ tool: String, _ arguments: [String]) throws {
-        let result = try Shell.exec(tool, arguments, quiet: false)
-        guard result.status == 0 else {
-            throw AndroidError.failed(([tool] + arguments).joined(separator: " "),
-                                      "exited with status \(result.status)")
+        let command = ([tool] + arguments).joined(separator: " ")
+        let argv: [UnsafeMutablePointer<CChar>?] = ([tool] + arguments).map { strdup($0) } + [nil]
+        defer { argv.forEach { free($0) } }
+        var pid: pid_t = 0
+        let spawned = posix_spawn(&pid, tool, nil, nil, argv, environ)
+        guard spawned == 0 else {
+            throw AndroidError.failed(command, "couldn't start: \(String(cString: strerror(spawned)))")
+        }
+        var status: Int32 = 0
+        while waitpid(pid, &status, 0) == -1 {
+            guard errno == EINTR else { throw AndroidError.failed(command, "couldn't wait for it") }
+        }
+        // Exited normally with 0: the low 7 bits are the terminating signal, the next 8 the exit code.
+        guard status & 0x7f == 0, (status >> 8) & 0xff == 0 else {
+            let detail = status & 0x7f == 0 ? "exited with status \((status >> 8) & 0xff)"
+                                            : "ended by signal \(status & 0x7f)"
+            throw AndroidError.failed(command, detail)
         }
     }
 
