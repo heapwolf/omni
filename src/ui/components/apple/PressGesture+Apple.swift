@@ -23,6 +23,10 @@ import Foundation
             return hit is NSControl ? hit : self
         }
 
+        /// Treat a click as a press, like an NSControl does. Otherwise, under a
+        /// transparent title bar, AppKit drags the window and the press is lost.
+        public override var mouseDownCanMoveWindow: Bool { false }
+
         public override func mouseDown(with event: NSEvent) {
             guard isEnabled else { return }
             setInside(true)

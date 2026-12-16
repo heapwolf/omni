@@ -84,6 +84,9 @@ struct PresentationOptions {
     var cornerRadius: Double?
     var interactiveDismissDisabled: Bool?
     var background: Color?
+    /// Maximum sheet width on desktop (macOS, Windows). The sheet is centered
+    /// in the window. Nil uses the platform's default width.
+    var maxWidth: Double?
 
     mutating func fill(from other: PresentationOptions) {
         if background == nil { background = other.background }
@@ -91,6 +94,7 @@ struct PresentationOptions {
         if dragIndicator == nil { dragIndicator = other.dragIndicator }
         if cornerRadius == nil { cornerRadius = other.cornerRadius }
         if interactiveDismissDisabled == nil { interactiveDismissDisabled = other.interactiveDismissDisabled }
+        if maxWidth == nil { maxWidth = other.maxWidth }
     }
 
     @MainActor static func collect(from node: Node) -> PresentationOptions {
@@ -152,6 +156,14 @@ public extension View {
         PresentationModifierView(options: PresentationOptions(background: color), content: self)
     }
 
+    /// Omni-only (not in SwiftUI). Sets a maximum sheet width on desktop and
+    /// centers the sheet in the window. Without it, a macOS sheet is as wide
+    /// as the window, and a Windows sheet fits its content up to 760.
+    /// iOS and Android ignore it.
+    func presentationMaxWidth(_ width: Double) -> some View {
+        PresentationModifierView(options: PresentationOptions(maxWidth: width), content: self)
+    }
+
     /// Stops a swipe down from dismissing the sheet; the binding still can.
     func interactiveDismissDisabled(_ isDisabled: Bool = true) -> some View {
         PresentationModifierView(options: PresentationOptions(interactiveDismissDisabled: isDisabled),
@@ -184,10 +196,17 @@ extension PresentationOptions {
 
 #if os(macOS)
 extension PresentationOptions {
-    /// A sheet's size on macOS: the parent's width, and the first (smallest) detent's
-    /// height (a fitted one measures `content`). No detents is the full height.
+    /// The size of a sheet on macOS. Width is the parent's width, capped at
+    /// `maxWidth`. Height comes from the first (smallest) detent; a fitted
+    /// detent measures `content` at that width. With no detents, the sheet
+    /// is full height.
     @MainActor func sheetSize(content: NSView, in parent: NSWindow?) -> NSSize {
-        let full = parent?.contentLayoutRect.size ?? NSSize(width: 400, height: 600)
+        // Leave room for the title bar, including a custom taller one (see NSWindow.sheetTopInset).
+        let full = parent.map { parent in
+            NSSize(width: parent.contentLayoutRect.width,
+                   height: (parent.contentView?.bounds.height ?? parent.contentLayoutRect.height) - parent.sheetTopInset)
+        } ?? NSSize(width: 400, height: 600)
+        let sheetWidth = min(full.width, maxWidth.map { CGFloat($0) } ?? full.width)
         let height: CGFloat
         switch orderedDetents.first?.kind ?? .large {
         case .large: height = full.height
@@ -196,12 +215,12 @@ extension PresentationOptions {
         case .height(let points): height = points
         case .fitted:
             // Measured at the sheet's width: unpinned, the content is as narrow (and tall) as it can be.
-            let width = content.widthAnchor.constraint(equalToConstant: full.width)
+            let width = content.widthAnchor.constraint(equalToConstant: sheetWidth)
             width.isActive = true
             height = content.fittingSize.height
             width.isActive = false
         }
-        return NSSize(width: full.width, height: min(max(height, 120), full.height))
+        return NSSize(width: sheetWidth, height: min(max(height, 120), full.height))
     }
 }
 #endif

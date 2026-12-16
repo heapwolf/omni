@@ -911,19 +911,27 @@ public struct AndroidBuilder {
     let flags: AppFlags
     /// nil for a debug build, the kind a device runs while developing.
     let release: AndroidRelease?
+    /// From --bundle-id. Overrides omni.json's bundleIdentifier.
+    let bundleIdentifier: String?
 
     private let tools = AndroidToolchain()
     private let fm = FileManager.default
 
-    init(target: String, path: String, flags: AppFlags = .none, release: AndroidRelease? = nil) {
+    init(target: String, path: String, flags: AppFlags = .none, release: AndroidRelease? = nil,
+         bundleIdentifier: String? = nil) {
         self.target = target
         self.path = path
         self.flags = flags
         self.release = release
+        self.bundleIdentifier = bundleIdentifier
     }
 
+    /// The manifest, MainActivity and JNI entry point are all generated from
+    /// this name, so a different --bundle-id produces a separate app that can
+    /// be installed alongside the original.
     func packageName(for product: String) -> String {
-        OmniManifest.load(from: path).bundleIdentifier
+        bundleIdentifier
+            ?? OmniManifest.load(from: path).bundleIdentifier
             ?? ProcessInfo.processInfo.environment["OMNI_PACKAGE"]
             ?? "com.omniswift.\(product.lowercased())"
     }
@@ -1905,8 +1913,8 @@ public struct AndroidDeployer {
     let builder: AndroidBuilder
     private let tools = AndroidToolchain()
 
-    init(target: String, path: String, flags: AppFlags = .none) {
-        builder = AndroidBuilder(target: target, path: path, flags: flags)
+    init(target: String, path: String, flags: AppFlags = .none, bundleIdentifier: String? = nil) {
+        builder = AndroidBuilder(target: target, path: path, flags: flags, bundleIdentifier: bundleIdentifier)
     }
 
     func adbx(_ device: AndroidDevice?, _ arguments: [String]) throws -> (status: Int32, output: String) {

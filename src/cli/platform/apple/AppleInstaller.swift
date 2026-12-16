@@ -23,7 +23,7 @@ extension AppleBuilder {
 
         Console.info("Building .pkg installer from \(appBundle)...")
         let pkgbuildCmd = "pkgbuild --component \"\(appBundle)\" --install-location /Applications"
-            + " --identifier \"\(bundleIdentifier(for: product))\" --version 1.0 \"\(tempPkg)\""
+            + " --identifier \"\(bundleIdentifier(for: product))\" --version \(try version()) \"\(tempPkg)\""
         try Shell.checked(pkgbuildCmd, step: "pkgbuild")
 
         try? FileManager.default.removeItem(atPath: outputPkg)

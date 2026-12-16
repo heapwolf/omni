@@ -72,6 +72,8 @@ struct Build: ParsableCommand {
     @Option(name: .long, help: "android: the ABIs in the .apk, comma-separated, or all (default arm64-v8a, or OMNI_ABI).")
     var abi: String?
 
+    @OptionGroup var identityOptions: IdentityOptions
+
     func run() throws {
         guard let targetPlatform = Platform(rawValue: platform.lowercased()) else {
             Console.failure("Invalid platform '\(platform)'. Options: macos, ios, ios-simulator, linux, android.")
@@ -79,11 +81,13 @@ struct Build: ParsableCommand {
         }
         // Marked development: the app takes launch overrides and dev-server cleartext.
         let flags = try flagOptions.resolve(appPath: appPath).forDevelopment()
+        let identity = identityOptions.identity
         try Setup.ensure(targetPlatform, mode: .preflight)
 
         switch targetPlatform {
             case .android:
-                let builder = AndroidBuilder(target: output, path: appPath, flags: flags)
+                let builder = AndroidBuilder(target: output, path: appPath, flags: flags,
+                                             bundleIdentifier: identity.bundleIdentifier)
                 if let abi {
                     try builder.buildAPK(abis: AndroidBuilder.abis(abi))
                 } else {
@@ -91,7 +95,8 @@ struct Build: ParsableCommand {
                 }
 
             case .macos, .ios, .iosSimulator:
-                let builder = AppleBuilder(target: output, path: appPath, platform: targetPlatform, flags: flags)
+                let builder = AppleBuilder(target: output, path: appPath, platform: targetPlatform, flags: flags,
+                                           identity: identity)
                 try builder.build()
 
             case .linux:
@@ -108,8 +113,8 @@ struct Build: ParsableCommand {
 struct Package: ParsableCommand {
     static let configuration = CommandConfiguration(
         abstract: "Builds a distributable installer (.pkg/.deb/.rpm/.msi) for the app, "
-            + "or Android's store build (.aab for Play, or a release .apk). "
-            + "iOS isn't covered — it installs via devicectl/the App Store."
+            + "Android's store build (.aab for Play, or a release .apk), "
+            + "or iOS's App Store .ipa, which --upload sends to TestFlight."
     )
 
     @Option(name: .shortAndLong, help: "The output executable name.")
@@ -121,7 +126,7 @@ struct Package: ParsableCommand {
     @Option(name: [.customShort("l"), .customLong("lib-path")], help: "The path containing framework lib files.")
     var libPath: String = "src/lib"
 
-    @Option(name: [.customShort("p"), .customLong("platform")], help: "Target platform (macos, linux, windows, android).")
+    @Option(name: [.customShort("p"), .customLong("platform")], help: "Target platform (macos, ios, linux, windows, android).")
     var platform: String = "macos"
 
     @OptionGroup var flagOptions: FlagOptions
@@ -129,11 +134,7 @@ struct Package: ParsableCommand {
     @Option(name: .long, help: "Installer architecture — linux: amd64/arm64 (default amd64/x86_64); windows: x64/arm64 (default x64).")
     var arch: String = ""
 
-    @Option(name: .long, help: "Installer version string.")
-    var version: String = "1.0"
-
-    @Option(name: .long, help: "android: the build number (versionCode). Each Play upload must be higher than the last.")
-    var buildNumber: Int = 1
+    @OptionGroup var identityOptions: IdentityOptions
 
     @Option(name: .long, help: "android: the ABIs, comma-separated, or all (the default).")
     var abi: String = "all"
@@ -141,11 +142,20 @@ struct Package: ParsableCommand {
     @Option(name: .long, help: "Linux package format: deb, rpm, or both (default deb). Android: aab (default) or apk.")
     var format: String = ""
 
+    @Flag(name: .long, help: "ios: upload the .ipa to App Store Connect for TestFlight, with the key `omni provision --login` stored.")
+    var upload = false
+
     func run() throws {
         guard let targetPlatform = Platform(rawValue: platform.lowercased()) else {
-            Console.failure("Invalid platform '\(platform)'. Options: macos, linux, windows, android.")
+            Console.failure("Invalid platform '\(platform)'. Options: macos, ios, linux, windows, android.")
             throw ExitCode.failure
         }
+        if upload && targetPlatform != .ios {
+            Console.failure("--upload is for --platform ios. Play takes the .aab in its console.")
+            throw ExitCode.failure
+        }
+        let identity = identityOptions.identity
+        let version = identity.version(appPath: appPath)
         let flags = try flagOptions.resolve(appPath: appPath)
         // What a package bakes in ships: no dev server, no mock.
         try flags.refuseInStoreBuild(appPath: appPath)
@@ -153,7 +163,8 @@ struct Package: ParsableCommand {
 
         switch targetPlatform {
         case .macos:
-            let builder = AppleBuilder(target: output, path: appPath, platform: .macos, flags: flags)
+            let builder = AppleBuilder(target: output, path: appPath, platform: .macos, flags: flags,
+                                       identity: identity)
             try builder.build()
             _ = try builder.buildPkg()
 
@@ -176,7 +187,8 @@ struct Package: ParsableCommand {
         case .android:
             // Optimized, stripped, not debuggable, signed with the app's upload key.
             let builder = AndroidBuilder(target: output, path: appPath, flags: flags,
-                                         release: AndroidRelease(version: version, buildNumber: buildNumber))
+                                         release: AndroidRelease(version: version, buildNumber: identity.resolvedBuildNumber),
+                                         bundleIdentifier: identity.bundleIdentifier)
             let abis = try AndroidBuilder.abis(abi)
             switch format.isEmpty ? "aab" : format {
             case "aab": try builder.buildBundle(abis: abis)
@@ -186,8 +198,14 @@ struct Package: ParsableCommand {
                 throw ExitCode.failure
             }
 
-        case .ios, .iosSimulator:
-            Console.info("\(platform) doesn't need a separate installer — iOS installs via devicectl/the App Store.")
+        case .ios:
+            let builder = AppleBuilder(target: output, path: appPath, platform: .ios, flags: flags,
+                                       identity: identity)
+            let ipa = try builder.buildIPA()
+            if upload { try builder.upload(ipa) }
+
+        case .iosSimulator:
+            Console.info("The Simulator has no store build. For TestFlight: omni package --platform ios.")
         }
     }
 }
@@ -209,6 +227,8 @@ struct Run: ParsableCommand {
 
     @OptionGroup var flagOptions: FlagOptions
 
+    @OptionGroup var identityOptions: IdentityOptions
+
     func run() throws {
         guard let targetPlatform = Platform(rawValue: platform.lowercased()) else {
             Console.failure("Invalid platform '\(platform)'. Options: macos, ios, ios-simulator, linux, android.")
@@ -216,17 +236,20 @@ struct Run: ParsableCommand {
         }
         // Marked development: the app takes launch overrides and dev-server cleartext.
         let flags = try flagOptions.resolve(appPath: appPath).forDevelopment()
+        let identity = identityOptions.identity
         try Setup.ensure(targetPlatform, mode: .preflight)
 
         switch targetPlatform {
             case .android:
                 // Builds for the ABI the attached device reports, installs,
                 // launches, and reports the launch outcome with its log.
-                let deployer = AndroidDeployer(target: output, path: appPath, flags: flags)
+                let deployer = AndroidDeployer(target: output, path: appPath, flags: flags,
+                                               bundleIdentifier: identity.bundleIdentifier)
                 try deployer.run()
 
             case .macos, .ios, .iosSimulator:
-                let builder = AppleBuilder(target: output, path: appPath, platform: targetPlatform, flags: flags)
+                let builder = AppleBuilder(target: output, path: appPath, platform: targetPlatform, flags: flags,
+                                           identity: identity)
                 try builder.build()
                 try builder.run()
 
@@ -247,7 +270,8 @@ struct Provision: ParsableCommand {
     static let configuration = CommandConfiguration(
         abstract: "Ensures a development certificate, App ID, device and profile, then writes "
             + "the profile to ~/.omni/provisioning (or omni.json's provisioningProfile). For developer machines; QA installs come "
-            + "from TestFlight."
+            + "from TestFlight. With --distribution, the Apple Distribution certificate and App Store profile "
+            + "`omni package --platform ios` signs TestFlight builds with."
     )
 
     @Option(name: .shortAndLong, help: "The app name.")
@@ -262,6 +286,18 @@ struct Provision: ParsableCommand {
     @Flag(name: .long, help: "List this team's registered devices as Apple's API reports them, then exit.")
     var listDevices = false
 
+    @Flag(name: .long, help: "The App Store profile and Apple Distribution certificate, for TestFlight and the App Store. No device needed.")
+    var distribution = false
+
+    @Option(name: .customLong("bundle-id"), help: "Provision this bundle ID instead of omni.json's bundleIdentifier, e.g. com.example.app.preview.")
+    var bundleIdentifier: String?
+
+    func validate() throws {
+        if let bundleIdentifier, !AppIdentity.isBundleIdentifier(bundleIdentifier) {
+            throw ValidationError("--bundle-id '\(bundleIdentifier)' isn't a reverse-DNS identifier such as com.example.app.preview.")
+        }
+    }
+
     func run() throws {
         let provisioner = Provisioner(path: appPath)
         if login {
@@ -272,7 +308,8 @@ struct Provision: ParsableCommand {
             try provisioner.listDevices()
             return
         }
-        try provisioner.run(product: output)
+        try provisioner.run(product: output, bundleIdentifier: bundleIdentifier,
+                            kind: distribution ? .distribution : .development)
     }
 }
 

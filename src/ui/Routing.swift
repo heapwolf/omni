@@ -362,7 +362,10 @@ public struct SheetModifierView<SheetContent: View>: NativeComponent {
             #if os(macOS)
                 let options = PresentationOptions.collect(from: node)
                 let height = options.sheetSize(content: sheetNative, in: view.window).height
-                let overlay = SheetOverlay(content: sheetNative, height: height)
+                // With no detents, or a .fitted one, the sheet sizes to its content, like AppKit sheets and WinSheet.
+                let fits = options.detents == nil || options.orderedDetents.first?.kind == .fitted
+                let overlay = SheetOverlay(content: sheetNative, height: height, maxWidth: options.maxWidth.map { CGFloat($0) },
+                                           fitsContent: fits)
                 overlay.onDismiss = { self.isPresented.wrappedValue = false }
                 overlay.isDismissable = { [weak node] in
                     node.map { !(PresentationOptions.collect(from: $0).interactiveDismissDisabled ?? false) } ?? true

@@ -16,12 +16,16 @@ public struct AppleBuilder {
     public let platform: Platform
     /// omni.json's resolved `flags`; see AppFlags.swift.
     let flags: AppFlags
+    /// Values from --bundle-id, --version and --build-number. See AppIdentity.swift.
+    let identity: AppIdentity
 
-    init(target: String, path: String, platform: Platform, flags: AppFlags = .none) {
+    init(target: String, path: String, platform: Platform, flags: AppFlags = .none,
+         identity: AppIdentity = .none) {
         self.target = target
         self.path = path
         self.platform = platform
         self.flags = flags
+        self.identity = identity
     }
 
     /// Nearest enclosing directory with a Package.swift. --app-path is usually an
@@ -43,7 +47,20 @@ public struct AppleBuilder {
     // internal: AppleInstaller.swift extends this type. The manifest lives in
     // AppManifest.swift, which Android also reads.
     func bundleIdentifier(for product: String) -> String {
-        OmniManifest.load(from: path).bundleIdentifier ?? "com.omniswift.\(product.lowercased())"
+        identity.bundleIdentifier(appPath: path, product: product)
+    }
+
+    /// The version for CFBundleShortVersionString. Validated here so a bad
+    /// value fails before the build instead of after the upload.
+    func version() throws -> String {
+        let version = identity.version(appPath: path)
+        guard AppIdentity.isAppleVersion(version) else {
+            throw ShellError.failed("reading the version", """
+                '\(version)' isn't a version Apple accepts: up to three numbers separated by \
+                periods, such as 2.1 or 2.1.0. Set it with --version or omni.json's version.
+                """)
+        }
+        return version
     }
 
     /// The product to build. --output defaults to "App", so an unmatched name is
@@ -92,6 +109,7 @@ public struct AppleBuilder {
 
     public func build() throws {
         flags.announce()
+        _ = try version()
         switch platform {
         case .ios:
             try buildIOSRequiringProfile()
@@ -186,10 +204,19 @@ public struct AppleBuilder {
 
     // MARK: - iOS Device Build
 
-    private func buildIOSDevice(provisioningProfile: String) throws {
+    /// Builds and signs the app for a real device and returns the .app path.
+    /// A development build goes in .omni/ios-device. With `appStore`, it goes
+    /// in .omni/ios-appstore/Payload, ready to be zipped into an .ipa (see
+    /// AppleStore.swift).
+    @discardableResult
+    func buildIOSDevice(provisioningProfile: String, appStore: Bool = false) throws -> String {
         let product = try resolveProduct()
-        let iosDir = "\(path)/.omni/ios-device"
-        let appBundle = "\(iosDir)/\(product).app"
+        let iosDir = "\(path)/.omni/\(appStore ? "ios-appstore" : "ios-device")"
+        let appBundle = appStore ? "\(iosDir)/Payload/\(product).app" : "\(iosDir)/\(product).app"
+        if appStore {
+            // Remove the previous build so no old files end up in the upload.
+            try? FileManager.default.removeItem(atPath: "\(iosDir)/Payload")
+        }
         try Shell.checked("mkdir -p \"\(appBundle)\"", step: "creating the bundle directory")
 
         Console.info("Locating real iOS SDK...")
@@ -226,7 +253,9 @@ public struct AppleBuilder {
         let iconFragment = AppIcon.iosInfoPlistFragment
 
         let plistUrl = URL(fileURLWithPath: "\(appBundle)/Info.plist")
-        try generateInfoPlist(target: product, platform: .iOSDevice, iconFragment: iconFragment).write(to: plistUrl, atomically: true, encoding: .utf8)
+        try generateInfoPlist(target: product, platform: .iOSDevice,
+                              iconFragment: iconFragment + "\n" + (try Self.toolchainFragment()))
+            .write(to: plistUrl, atomically: true, encoding: .utf8)
 
         try flags.write(into: appBundle)
         let fonts = AppFonts.find(in: path)
@@ -242,6 +271,9 @@ public struct AppleBuilder {
                           step: "decoding the provisioning profile")
         try Shell.checked("/usr/libexec/PlistBuddy -x -c 'Print :Entitlements' \"\(iosDir)/profile.plist\" > \"\(iosDir)/Entitlements.plist\"",
                           step: "extracting entitlements")
+        try Self.checkProfile("\(iosDir)/profile.plist", bundleIdentifier: bundleIdentifier(for: product),
+                              appStore: appStore)
+        try Self.narrowKeychainGroups("\(iosDir)/Entitlements.plist", bundleIdentifier: bundleIdentifier(for: product))
         if OmniManifest.load(from: path).signInWithApple == true,
            let granted = try? String(contentsOfFile: "\(iosDir)/Entitlements.plist", encoding: .utf8),
            !granted.contains("com.apple.developer.applesignin") {
@@ -258,8 +290,9 @@ public struct AppleBuilder {
         try Shell.checked("codesign --force --entitlements \"\(iosDir)/Entitlements.plist\" --sign \(identity) \"\(appBundle)\"",
                           step: "code signing")
 
-        Console.success("Real iOS Build Complete! App bundle located at:")
+        Console.success(appStore ? "App Store build signed:" : "Real iOS Build Complete! App bundle located at:")
         print("   \(appBundle)")
+        return appBundle
     }
 
     /// The SHA-1 of the profile's own certificate. Signing by name picks the
@@ -559,7 +592,20 @@ public struct AppleBuilder {
                     <string>UIInterfaceOrientationLandscapeLeft</string>
                     <string>UIInterfaceOrientationLandscapeRight</string>
                 </array>
+                <!-- iPad multitasking requires all four orientations.
+                     App Store Connect rejects the upload without them
+                     (ITMS-90474). -->
+                <key>UISupportedInterfaceOrientations~ipad</key>
+                <array>
+                    <string>UIInterfaceOrientationPortrait</string>
+                    <string>UIInterfaceOrientationPortraitUpsideDown</string>
+                    <string>UIInterfaceOrientationLandscapeLeft</string>
+                    <string>UIInterfaceOrientationLandscapeRight</string>
+                </array>
             """
+            if let encryption = OmniManifest.load(from: path).usesNonExemptEncryption {
+                platformKeys += "\n    <key>ITSAppUsesNonExemptEncryption</key>\n    <\(encryption ? "true" : "false")/>"
+            }
             // omni.json's secureScreen, for the scene delegate's cover (OmniSceneDelegate).
             if OmniManifest.load(from: path).secureScreen == true {
                 platformKeys += "\n    <key>OmniSecureScreen</key>\n    <true/>"
@@ -589,9 +635,9 @@ public struct AppleBuilder {
             <key>CFBundlePackageType</key>
             <string>APPL</string>
             <key>CFBundleShortVersionString</key>
-            <string>1.0</string>
+            <string>\(identity.version(appPath: path))</string>
             <key>CFBundleVersion</key>
-            <string>1</string>
+            <string>\(identity.resolvedBuildNumber)</string>
             <key>CFBundleSupportedPlatforms</key>
             <array>
                 <string>\(platform.supportedPlatform)</string>

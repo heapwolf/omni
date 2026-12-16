@@ -1270,7 +1270,9 @@ public extension App {
                     while let v = hitView {
                         // A composed Button or an onTapGesture is a view with a
                         // click recognizer, not a control: it clicks too.
-                        if v is NSControl || !v.gestureRecognizers.isEmpty
+                        // A Button with a press-aware style is an
+                        // OmniPressView, which handles mouse down and up itself.
+                        if v is NSControl || v is OmniPressView || !v.gestureRecognizers.isEmpty
                             || (v !== self.contentView && v.acceptsFirstResponder) {
                             isInteractive = true
                             break

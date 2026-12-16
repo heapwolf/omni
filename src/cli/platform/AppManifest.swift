@@ -38,6 +38,19 @@ struct OmniManifest: Decodable {
     /// for screenshots and tests. iOS: a plain cover, the launch screen's colour, whenever the app
     /// isn't active, so the switcher's snapshot shows nothing.
     var secureScreen: Bool?
+    /// The app version, such as "2.1.0". Used for CFBundleShortVersionString
+    /// and Android's versionName. `--version` overrides it. The build number
+    /// is not read from here because it must change on every upload; pass
+    /// `--build-number` instead.
+    var version: String?
+    /// Path to the App Store provisioning profile. Works the same way as
+    /// `provisioningProfile`. See ProvisioningProfile.appStoreLocation.
+    var appStoreProvisioningProfile: String?
+    /// Written to the Info.plist as ITSAppUsesNonExemptEncryption. Without
+    /// it, App Store Connect asks about export compliance for every build.
+    /// Set it to false if the app only uses the system's encryption (HTTPS,
+    /// the keychain). This is a legal declaration, so omni has no default.
+    var usesNonExemptEncryption: Bool?
 
     struct PlayIntegrity: Decodable {
         var cloudProjectNumber: String
@@ -91,14 +104,36 @@ struct OmniManifest: Decodable {
 /// `omni provision` writes to the same place a build reads from.
 enum ProvisioningProfile {
     static func location(appPath: String, bundleIdentifier: String) -> String {
-        if let fromEnvironment = ProcessInfo.processInfo.environment["OMNI_PROVISIONING_PROFILE"],
+        resolve(environment: "OMNI_PROVISIONING_PROFILE",
+                manifest: OmniManifest.load(from: appPath).provisioningProfile,
+                file: "\(bundleIdentifier).mobileprovision",
+                appPath: appPath, bundleIdentifier: bundleIdentifier)
+    }
+
+    /// The profile `omni package --platform ios` signs with. Checked in order:
+    ///   1. OMNI_APPSTORE_PROVISIONING_PROFILE
+    ///   2. omni.json's `appStoreProvisioningProfile`
+    ///   3. ~/.omni/provisioning/<bundleIdentifier>.appstore.mobileprovision
+    static func appStoreLocation(appPath: String, bundleIdentifier: String) -> String {
+        resolve(environment: "OMNI_APPSTORE_PROVISIONING_PROFILE",
+                manifest: OmniManifest.load(from: appPath).appStoreProvisioningProfile,
+                file: "\(bundleIdentifier).appstore.mobileprovision",
+                appPath: appPath, bundleIdentifier: bundleIdentifier)
+    }
+
+    /// The path in omni.json only applies to omni.json's bundle ID. When
+    /// --bundle-id builds a different one, the default location is used.
+    private static func resolve(environment: String, manifest: String?, file: String,
+                                appPath: String, bundleIdentifier: String) -> String {
+        if let fromEnvironment = ProcessInfo.processInfo.environment[environment],
            !fromEnvironment.isEmpty {
             return expand(fromEnvironment, relativeTo: appPath)
         }
-        if let fromManifest = OmniManifest.load(from: appPath).provisioningProfile, !fromManifest.isEmpty {
-            return expand(fromManifest, relativeTo: appPath)
+        let declared = OmniManifest.load(from: appPath).bundleIdentifier
+        if let manifest, !manifest.isEmpty, declared == nil || declared == bundleIdentifier {
+            return expand(manifest, relativeTo: appPath)
         }
-        return "\(NSHomeDirectory())/.omni/provisioning/\(bundleIdentifier).mobileprovision"
+        return "\(NSHomeDirectory())/.omni/provisioning/\(file)"
     }
 
     static func expand(_ raw: String, relativeTo base: String) -> String {

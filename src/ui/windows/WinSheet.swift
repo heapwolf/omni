@@ -129,7 +129,9 @@ final class WinSheet {
         let maxWidth = max(200, area.width - margin * 2)
         let maxHeight = max(120, area.height - margin * 2)
         let natural = surface.root?.natural(width: nil) ?? .zero
-        let width = min(maxWidth, max(440, min(natural.width, 760)))
+        // Fit the content's width between 440 and 760. If .presentationMaxWidth is set, it replaces 760 (and the 440 minimum when smaller).
+        let widest = opts.maxWidth ?? 760
+        let width = min(maxWidth, max(min(440, widest), min(natural.width, widest)))
         let height: Double
         // No detent asked for: as tall as its content, up to the window's height
         // (macOS sizes a sheet to its content too). It scrolls past that.

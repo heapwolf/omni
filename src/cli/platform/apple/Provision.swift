@@ -7,6 +7,21 @@ struct Provisioner {
 
     private var manifest: OmniManifest { OmniManifest.load(from: path) }
 
+    /// The kind of profile to create: a development profile for the connected
+    /// device, or (with --distribution) an App Store profile for TestFlight.
+    enum Kind {
+        case development, distribution
+
+        /// Both Apple Distribution and the older iOS Distribution certificates can sign App Store builds.
+        var certificateFilter: String { self == .development ? "IOS_DEVELOPMENT" : "DISTRIBUTION,IOS_DISTRIBUTION" }
+        var certificateType: String { self == .development ? "IOS_DEVELOPMENT" : "DISTRIBUTION" }
+        var commonName: String {
+            self == .development ? Provisioner.ownCertificateCommonName : "omni distribution"
+        }
+        var profileType: String { self == .development ? "IOS_APP_DEVELOPMENT" : "IOS_APP_STORE" }
+        var profileSuffix: String { self == .development ? "development" : "app store" }
+    }
+
     // MARK: Login
 
     func login() throws {
@@ -110,28 +125,33 @@ struct Provisioner {
         return answer == "y" || answer == "yes"
     }
 
-    func run(product: String) throws {
+    /// `bundleIdentifier` comes from --bundle-id and overrides omni.json's.
+    func run(product: String, bundleIdentifier: String? = nil, kind: Kind = .development) throws {
         #if !canImport(CryptoKit)
         throw ProvisionError.unsupportedHost
         #else
         // Fail fast: a connected device is a free, local check, so there is
         // no point creating a certificate or bundle ID on Apple's side (both
         // real, side-effecting API calls) only to fail on this one after.
-        let udid = try connectedUDID()
+        // App Store profiles don't list devices, so none is needed.
+        let udid = kind == .development ? try connectedUDID() : nil
 
         let api = ASC(credentials: try ASCCredentials.resolve())
-        let bundleId = manifest.bundleIdentifier ?? "com.omniswift.\(product.lowercased())"
+        let bundleId = AppIdentity(bundleIdentifier: bundleIdentifier)
+            .bundleIdentifier(appPath: path, product: product)
 
-        let certificateId = try certificate(api)
+        let certificateId = try certificate(api, kind: kind)
         let bundleRecordId = try bundle(api, identifier: bundleId, name: product)
-        let deviceId = try device(api, udid: udid)
-        let profile = try profile(api, bundle: bundleRecordId,
-                                  certificate: certificateId, device: deviceId, name: bundleId)
+        let deviceIds = try udid.map { [try device(api, udid: $0)] } ?? []
+        let profile = try profile(api, bundle: bundleRecordId, certificate: certificateId,
+                                  devices: deviceIds, name: bundleId, kind: kind)
 
         guard let decoded = Data(base64Encoded: profile, options: .ignoreUnknownCharacters) else {
             throw ProvisionError.api(status: nil, message: "profile content was not base64")
         }
-        let destination = ProvisioningProfile.location(appPath: path, bundleIdentifier: bundleId)
+        let destination = kind == .development
+            ? ProvisioningProfile.location(appPath: path, bundleIdentifier: bundleId)
+            : ProvisioningProfile.appStoreLocation(appPath: path, bundleIdentifier: bundleId)
         try FileManager.default.createDirectory(
             atPath: (destination as NSString).deletingLastPathComponent,
             withIntermediateDirectories: true)
@@ -139,8 +159,18 @@ struct Provisioner {
         // Readable by you alone.
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination)
         Console.success(destination)
-        if let legacy = ProvisioningProfile.legacy(in: path) {
+        if kind == .development, let legacy = ProvisioningProfile.legacy(in: path) {
             Console.warning("\(legacy) is an old profile inside the project; it is no longer needed. Delete it.")
+        }
+        if kind == .distribution {
+            print("""
+
+                Next: the app needs a record in App Store Connect for \(bundleId) before an upload \
+                is accepted (appstoreconnect.apple.com › Apps › New App; Apple's API can't create one). \
+                The App ID's capabilities (Sign in with Apple, Push Notifications) are set in the \
+                developer portal; after changing them, run this again for a profile that includes them.
+                Then: omni package --platform ios -o \(product) --version <version> --build-number <n> --upload
+                """)
         }
         #endif
     }
@@ -149,32 +179,40 @@ struct Provisioner {
 
     /// A portal certificate is useless without its private key, so the local
     /// keychain decides. Creating one is announced: they are limited and shared.
-    private func certificate(_ api: ASC) throws -> String {
+    private func certificate(_ api: ASC, kind: Kind) throws -> String {
         let local = (try? Shell.run("security find-identity -v -p codesigning")) ?? ""
-        let rows = ASC.rows(try api.request("GET", "/v1/certificates?filter[certificateType]=IOS_DEVELOPMENT"))
+        let rows = ASC.rows(try api.request("GET", "/v1/certificates?filter[certificateType]=\(kind.certificateFilter)"))
 
-        // Matched by the certificate's own Subject Common Name — the same
-        // name `security find-identity` lists a local keychain identity
-        // under — not Apple's "name"/"displayName" attribute, which is just
-        // a generic label ("iOS Development: Created via API") with no
-        // relationship to the identity string in the certificate itself.
-        // Comparing against that label meant this could never find a real
-        // local match even when one genuinely existed (Xcode's own
-        // automatic signing, or a certificate this same tool created on
-        // this same machine in an earlier run) — every run looked like it
-        // needed a brand new certificate, straight into Apple's cap.
+        // Match certificates by SHA-1 fingerprint, which `security
+        // find-identity` prints for each identity whose private key is on
+        // this Mac. Names aren't reliable: Apple's "name" attribute is a
+        // generic label, and all of a team's distribution certificates share
+        // the same Common Name. Matching by name could pick a certificate
+        // whose private key is on another machine, and signing would fail.
         for row in rows {
             guard let content = ASC.attributes(row)["certificateContent"] as? String,
-                  let commonName = Self.subjectCommonName(ofCertificateBase64: content),
-                  local.contains(commonName),
+                  let der = Data(base64Encoded: content, options: .ignoreUnknownCharacters),
+                  local.contains(Digest.hex(Digest.sha1(der), uppercase: true)),
                   let id = row["id"] as? String else { continue }
             return id
         }
 
-        Console.info("No development certificate with a local private key. Creating one.")
-        let csr = try makeCSR()
+        Console.info("No \(kind == .development ? "development" : "distribution") certificate with a local private key. Creating one.")
+        let csr = try makeCSR(kind: kind)
         do {
-            return try requestCertificate(api, csr: csr)
+            return try requestCertificate(api, csr: csr, kind: kind)
+        } catch ProvisionError.api(status: 409, let message) where message.contains("already have a current") && kind == .distribution {
+            // Apple allows a team only a few distribution certificates, and
+            // each one may be in use on someone else's Mac or a CI runner.
+            // Revoking one should be the team's decision, so we don't offer.
+            throw ProvisionError.api(status: 409, message: """
+                \(message)
+                This team already has as many distribution certificates as Apple allows (\(rows.count) \
+                listed), and none has its private key on this Mac. Whoever holds one can export it \
+                (Keychain Access › My Certificates › Export, a .p12) for you to import here; or a team \
+                admin can revoke one they know is unused at \
+                appstoreconnect.apple.com/account/resources/certificates/list. omni won't revoke one.
+                """)
         } catch ProvisionError.api(status: 409, let message) where message.contains("already have a current") {
             // Apple caps how many iOS Development certificates a team can
             // have active at once. None of the existing ones matched a
@@ -251,14 +289,14 @@ struct Provisioner {
                     """)
             }
             _ = try? api.request("DELETE", "/v1/certificates/\(id)")
-            return try requestCertificate(api, csr: csr)
+            return try requestCertificate(api, csr: csr, kind: kind)
         }
     }
 
-    private func requestCertificate(_ api: ASC, csr: String) throws -> String {
+    private func requestCertificate(_ api: ASC, csr: String, kind: Kind) throws -> String {
         let created = try api.request("POST", "/v1/certificates", body: [
             "data": ["type": "certificates",
-                     "attributes": ["certificateType": "IOS_DEVELOPMENT", "csrContent": csr]]
+                     "attributes": ["certificateType": kind.certificateType, "csrContent": csr]]
         ])
         guard let row = created["data"] as? [String: Any], let id = row["id"] as? String,
               let content = ASC.attributes(row)["certificateContent"] as? String else {
@@ -277,17 +315,20 @@ struct Provisioner {
     /// no such signal on its own.
     static let ownCertificateCommonName = "omni development"
 
-    private func makeCSR() throws -> String {
+    private func makeCSR(kind: Kind) throws -> String {
         let directory = NSTemporaryDirectory()
         let keyPath = directory + "omni-signing-key.pem"
         let csrPath = directory + "omni-signing.csr"
         try Shell.checked(
             "openssl req -new -newkey rsa:2048 -nodes -keyout \(keyPath) -out \(csrPath) "
-            + "-subj \"/CN=\(Self.ownCertificateCommonName)/C=US\"",
+            + "-subj \"/CN=\(kind.commonName)/C=US\"",
             step: "generating a signing request")
-        // Imported now: the key must be in the keychain before the certificate
-        // Apple returns can pair with it.
-        try Shell.checked("security import \(keyPath) -k ~/Library/Keychains/login.keychain-db -x -A",
+        // Import the key now, so the certificate Apple returns can pair with
+        // it. The key can't be exported (-x). The development key can be used
+        // by any app (-A), as before. The distribution key signs store builds,
+        // so only codesign may use it without a prompt.
+        let access = kind == .development ? "-A" : "-T /usr/bin/codesign"
+        try Shell.checked("security import \(keyPath) -k ~/Library/Keychains/login.keychain-db -x \(access)",
                           step: "importing the private key")
         try? FileManager.default.removeItem(atPath: keyPath)
         return try String(contentsOfFile: csrPath, encoding: .utf8)
@@ -430,23 +471,26 @@ struct Provisioner {
     /// Regenerated rather than patched: a profile's device and certificate sets
     /// are fixed at creation.
     private func profile(_ api: ASC, bundle: String, certificate: String,
-                         device: String, name: String) throws -> String {
-        let profileName = "omni \(name) development"
+                         devices: [String], name: String, kind: Kind) throws -> String {
+        let profileName = "omni \(name) \(kind.profileSuffix)"
         for row in ASC.rows(try api.request("GET", "/v1/profiles")) {
             guard ASC.attributes(row)["name"] as? String == profileName,
                   let id = row["id"] as? String else { continue }
             try api.request("DELETE", "/v1/profiles/\(id)")
         }
 
+        var relationships: [String: Any] = [
+            "bundleId": ["data": ["type": "bundleIds", "id": bundle]],
+            "certificates": ["data": [["type": "certificates", "id": certificate]]],
+        ]
+        if !devices.isEmpty {
+            relationships["devices"] = ["data": devices.map { ["type": "devices", "id": $0] }]
+        }
         let body: [String: Any] = [
             "data": [
                 "type": "profiles",
-                "attributes": ["name": profileName, "profileType": "IOS_APP_DEVELOPMENT"],
-                "relationships": [
-                    "bundleId": ["data": ["type": "bundleIds", "id": bundle]],
-                    "certificates": ["data": [["type": "certificates", "id": certificate]]],
-                    "devices": ["data": [["type": "devices", "id": device]]]
-                ]
+                "attributes": ["name": profileName, "profileType": kind.profileType],
+                "relationships": relationships
             ]
         ]
 

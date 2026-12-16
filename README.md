@@ -109,8 +109,8 @@ let photo = try await Camera.default.capture()
 | ---------------- | ---------------------------------------- |
 | `omni build`     | Compile                                  |
 | `omni run`       | Compile, install, launch                 |
-| `omni package`   | Installer: `.pkg`, `.deb`/`.rpm`, `.msi` |
-| `omni provision` | iOS certificate, App ID, device, profile |
+| `omni package`   | Installer: `.pkg`, `.deb`/`.rpm`, `.msi`; Android `.aab`; iOS App Store `.ipa` |
+| `omni provision` | iOS certificate, App ID, device, profile; `--distribution` for the App Store |
 | `omni doctor`    | Check this Mac for a platform; `--fix` installs what's missing |
 
 ```bash
@@ -122,6 +122,29 @@ omni doctor -p android --fix
 Command Line Tools, a swift.org toolchain, the Android NDK, SDK and a JDK,
 and for iOS, Xcode, its license and components, and a simulator. Anything
 that needs a password, an Apple ID or a large download is asked about first.
+
+`--version`, `--build-number` and `--bundle-id` work with `build`, `run` and
+`package` on every platform: the version users see (omni.json's `version`,
+or 1.0), the number each store upload needs a new one of (default 1), and a
+bundle ID / Android package other than omni.json's, for a second app that
+installs beside the first.
+
+### TestFlight
+
+```bash
+omni provision --login                        # once per Mac: the App Store Connect API key
+omni provision --distribution -o App          # Apple Distribution certificate, App Store profile
+omni package -p ios -o App --flags production --version 2.0.0 --build-number 1 --upload
+```
+
+The app needs a record in App Store Connect for its bundle ID first (Apps ›
+New App); Apple's API can't create one. Use a released Xcode: App Store
+Connect refuses builds from a beta. The profile goes to
+`~/.omni/provisioning/<bundle ID>.appstore.mobileprovision`, or
+`OMNI_APPSTORE_PROVISIONING_PROFILE` / omni.json's `appStoreProvisioningProfile`.
+Set omni.json's `usesNonExemptEncryption` to `false` if the app's only
+encryption is the OS's own (HTTPS, the keychain), or App Store Connect asks
+about export compliance for every build.
 
 ## Config
 

@@ -1,6 +1,7 @@
-// omni provision. Ensures a development certificate, App ID, device and
-// profile, then writes the profile into the app directory. Idempotent.
-// Development only; distribution is OD-24. Untested: needs a real team.
+// omni provision. Sets up a development certificate, App ID, device and
+// profile. With --distribution, it sets up an Apple Distribution certificate
+// and an App Store profile instead. The profile is written to
+// ~/.omni/provisioning. Safe to run repeatedly. Not yet tested with a real team.
 
 import Foundation
 #if canImport(CryptoKit)
