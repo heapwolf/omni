@@ -602,6 +602,12 @@ public struct AppleBuilder {
                     <string>UIInterfaceOrientationLandscapeLeft</string>
                     <string>UIInterfaceOrientationLandscapeRight</string>
                 </array>
+                <!-- A 64-bit-only binary must declare arm64 here, or App Store
+                     Connect rejects the upload (error 90502). -->
+                <key>UIRequiredDeviceCapabilities</key>
+                <array>
+                    <string>arm64</string>
+                </array>
             """
             if let encryption = OmniManifest.load(from: path).usesNonExemptEncryption {
                 platformKeys += "\n    <key>ITSAppUsesNonExemptEncryption</key>\n    <\(encryption ? "true" : "false")/>"
