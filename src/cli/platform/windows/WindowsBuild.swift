@@ -29,8 +29,25 @@ public struct WindowsBuilder {
         self.flags = flags
     }
 
+    /// The architectures a Windows build can target.
+    static let architectures = ["x64", "arm64"]
+
+    /// The Swift target triple for `architecture`.
+    static func triple(_ architecture: String) -> String {
+        architecture == "arm64" ? "aarch64-unknown-windows-msvc" : "x86_64-unknown-windows-msvc"
+    }
+
+    var isCrossBuild: Bool { architecture != WindowsBuilder.hostArchitecture }
+
+    /// For another architecture than the host's: SwiftPM's native build
+    /// system and the target triple (Swift Build ignores `--triple` on Windows
+    /// and builds for the host).
+    private var crossArguments: [String] {
+        isCrossBuild ? ["--build-system", "native", "--triple", WindowsBuilder.triple(architecture)] : []
+    }
+
     private var buildDir: String { "\(path)/.omni/windows" }
-    private var hasPackage: Bool { FileManager.default.fileExists(atPath: "\(path)/Package.swift") }
+    var hasPackage: Bool { FileManager.default.fileExists(atPath: "\(path)/Package.swift") }
 
     public func build() throws {
         flags.announce()
@@ -73,9 +90,9 @@ public struct WindowsBuilder {
     private func buildPackage() throws {
         let swift = try WindowsBuilder.findOnPath("swift.exe")
         let product = try executableProduct(swift: swift)
-        Console.info("Compiling \(product) for Windows (swift build)...")
+        Console.info("Compiling \(product) for Windows \(architecture) (swift build)...")
 
-        var arguments = ["build", "--package-path", path, "--product", product] + scratchArguments
+        var arguments = ["build", "--package-path", path, "--product", product] + scratchArguments + crossArguments
         do {
             let webView2 = try WebView2SDK().ensure(architecture: architecture)
             arguments += ["-Xcc", "-I\(webView2.includeDirectory)", "-Xlinker", webView2.loaderLibrary]
@@ -101,12 +118,16 @@ public struct WindowsBuilder {
     }
 
     /// Where `swift build` puts the product, without building it.
-    private func packageExecutable() throws -> String {
+    func packageExecutable() throws -> String {
         let swift = try WindowsBuilder.findOnPath("swift.exe")
         let product = try executableProduct(swift: swift)
         let binPath = try Shell.exec(swift, ["build", "--package-path", path, "--product", product, "--show-bin-path"]
-                                     + scratchArguments)
-        guard binPath.status == 0, let dir = binPath.output.split(separator: "\n").last.map(String.init) else {
+                                     + scratchArguments + crossArguments)
+        // The path is the last line; a warning can come before it. isNewline,
+        // not "\n": Swift reads Windows' "\r\n" as one Character.
+        guard binPath.status == 0,
+              let dir = binPath.output.split(whereSeparator: \.isNewline).last
+                .map({ $0.trimmingCharacters(in: .whitespaces) }) else {
             Console.failure("swift build --show-bin-path failed: \(binPath.output)")
             throw ExitCode.failure
         }
@@ -134,6 +155,10 @@ public struct WindowsBuilder {
     // MARK: - Loose sources, no package: one swiftc
 
     private func buildSources() throws {
+        if isCrossBuild {
+            Console.failure("Building for \(architecture) on a \(WindowsBuilder.hostArchitecture) machine needs a Package.swift.")
+            throw ExitCode.failure
+        }
         Console.info("Compiling \(target) for Windows...")
         let fm = FileManager.default
         var sourceFiles: [String] = []

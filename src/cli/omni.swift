@@ -180,9 +180,16 @@ struct Package: ParsableCommand {
             }
 
         case .windows:
-            let builder = WindowsBuilder(target: output, path: appPath, libPath: libPath, flags: flags)
+            let architecture = arch.isEmpty ? "x64" : arch
+            guard WindowsBuilder.architectures.contains(architecture) else {
+                Console.failure("Invalid Windows architecture '\(arch)'. Options: \(WindowsBuilder.architectures.joined(separator: ", ")).")
+                throw ExitCode.failure
+            }
+            // Built for the installer's architecture, not the host's.
+            let builder = WindowsBuilder(target: output, path: appPath, libPath: libPath,
+                                         architecture: architecture, flags: flags)
             try builder.build()
-            _ = try builder.buildMsi(architecture: arch.isEmpty ? "x64" : arch, version: version)
+            _ = try builder.buildMsi(version: version)
 
         case .android:
             // Optimized, stripped, not debuggable, signed with the app's upload key.

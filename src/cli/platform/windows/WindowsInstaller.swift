@@ -3,9 +3,11 @@ import Foundation
 
 extension WindowsBuilder {
     private struct Guids {
-        // Static across builds: what makes Windows Installer treat two versions as
-        // upgrades of each other.
-        static let upgradeCode = "{2F6B4B0E-8C2E-4A6B-9C1D-6E7F8A9B0C1D}"
+        /// The same for every version of one app, so a newer one replaces the
+        /// older. Taken from the app's name, so two omni apps don't replace each other.
+        static func upgradeCode(_ app: String) -> String {
+            deterministicGuid(seed: "omni-msi-upgrade-\(app)")
+        }
 
         // Derived from name, version and arch, so the same inputs reproduce the same
         // GUIDs.
@@ -15,6 +17,7 @@ extension WindowsBuilder {
         static func package(_ seed: String) -> String {
             deterministicGuid(seed: "omni-msi-package-\(seed)")
         }
+        /// One file's component: the same in every version, since it's always the same file.
         static func component(_ seed: String) -> String {
             deterministicGuid(seed: "omni-msi-component-\(seed)")
         }
@@ -30,55 +33,79 @@ extension WindowsBuilder {
         }
     }
 
-    public func buildMsi(architecture: String = "x64", version: String = "1.0.0") throws -> String {
+    /// A file or folder in the installed app, by its path inside the app's folder.
+    private struct Staged {
+        let relative: String
+        let isDirectory: Bool
+        let size: Int
+    }
+
+    /// The .msi, and a .zip of the same folder beside it, in .build/installers.
+    /// Both hold everything the app needs to start on a PC with nothing
+    /// installed: the .exe, OmniFlags.json, any DLLs and resource bundles the
+    /// build made, and the Swift runtime's DLLs.
+    /// For the builder's own architecture: the one it compiled for.
+    public func buildMsi(version: String = "1.0.0") throws -> String {
         let fm = FileManager.default
-        let exePath = "\(path)/.omni/windows/\(target).exe"
+        let exeName = "\(target).exe"
+        let exePath = hasPackage ? try packageExecutable() : "\(path)/.omni/windows/\(exeName)"
         guard fm.fileExists(atPath: exePath) else {
             throw ShellError.failed("building .msi", "no built .exe at \(exePath) — build for Windows first")
         }
+        try WindowsBuilder.requireMachine(architecture, of: exePath)
+        let builtDir = URL(fileURLWithPath: exePath).deletingLastPathComponent().path
 
         // pkgbuild silently corrupts output written to a path containing spaces.
         let buildDir = NSTemporaryDirectory() + "omni-windows-msi-\(UUID().uuidString)"
         try? fm.removeItem(atPath: buildDir)
-        let stageDir = "\(buildDir)/stage"
+        let stageDir = "\(buildDir)/\(sanitizedDirName)"
         let idtDir = "\(buildDir)/idt"
         let cabDir = "\(buildDir)/cab"
         for dir in [stageDir, idtDir, cabDir] {
             try fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
         }
 
-        let exeName = "\(target).exe"
-        try fm.copyItem(atPath: exePath, toPath: "\(stageDir)/\(exeName)")
+        try stage(from: builtDir, exeName: exeName, into: stageDir)
+        let files = try stagedTree(stageDir)
+        let fileCount = files.filter { !$0.isDirectory }.count
+        print("   \(fileCount) files staged")
 
         let seed = "\(target)-\(version)-\(architecture)"
         let productCode = Guids.product(seed)
         let packageCode = Guids.package(seed)
-        let componentId = Guids.component(seed)
 
         Console.info("Building .msi (architecture=\(architecture) version=\(version))")
         print("   ProductCode: \(productCode)")
 
-        try writeIdtFiles(
-            into: idtDir, exeName: exeName, architecture: architecture,
-            version: version, productCode: productCode, componentId: componentId,
-            exeSize: (try? fm.attributesOfItem(atPath: "\(stageDir)/\(exeName)")[.size] as? Int) ?? 0
-        )
+        let keys = try writeIdtFiles(into: idtDir, files: files, exeName: exeName, architecture: architecture,
+                                     version: version, productCode: productCode)
 
         // --- Cabinet (makecab.exe, built into every Windows install) ---
+        // Each file under its File table key, in the File table's Sequence order.
         let ddfPath = "\(buildDir)/omni.ddf"
-        let ddf = """
+        var ddf = """
         .OPTION EXPLICIT
         .Set CabinetNameTemplate=omni.cab
         .Set DiskDirectoryTemplate="\(cabDir)"
         .Set MaxDiskSize=0
+        .Set CabinetFileCountThreshold=0
+        .Set FolderSizeThreshold=0
+        .Set MaxCabinetSize=0
         .Set Cabinet=ON
         .Set Compress=ON
         .Set CompressionType=MSZIP
-        "\(stageDir)/\(exeName)" AppExe
+        .Set RptFileName=NUL
+        .Set InfFileName=NUL
+
         """
+        for file in files where !file.isDirectory {
+            ddf += "\"\(stageDir)/\(file.relative)\" \(keys[file.relative]!)\n"
+        }
         try ddf.write(toFile: ddfPath, atomically: true, encoding: .utf8)
 
-        _ = try Shell.checked("makecab.exe /F \"\(ddfPath)\"", step: "makecab.exe")
+        // Shell.sh is Git's sh: without the exclusion, its runtime rewrites
+        // the /F switch as a POSIX path (F:/).
+        _ = try Shell.checked("MSYS2_ARG_CONV_EXCL='*' makecab.exe /F \"\(ddfPath)\"", step: "makecab.exe")
         let cabPath = "\(cabDir)/omni.cab"
         guard fm.fileExists(atPath: cabPath) else {
             throw ShellError.failed("makecab.exe", "expected cabinet not found at \(cabPath)")
@@ -93,15 +120,19 @@ extension WindowsBuilder {
 
         let msiPath = "\(idtDir)/omni.msi"
         try? fm.removeItem(atPath: msiPath)
+        // msidb takes only backslashed paths (a "/" is error 1324), and Git's
+        // sh mustn't rewrite its arguments.
+        let idtWindows = idtDir.replacingOccurrences(of: "/", with: "\\")
+        let cabWindows = cabPath.replacingOccurrences(of: "/", with: "\\")
         _ = try Shell.checked(
-            "cd \"\(idtDir)\" && \"\(msidb)\" -d omni.msi -c -f \"\(idtDir)\" -i \"*\"",
+            "cd \"\(idtDir)\" && MSYS2_ARG_CONV_EXCL='*' \"\(msidb)\" -d omni.msi -c -f \"\(idtWindows)\" -i \"*\"",
             step: "msidb.exe import")
         guard fm.fileExists(atPath: msiPath) else {
             throw ShellError.failed("msidb.exe import", "no MSI produced — check IDT formatting")
         }
 
         _ = try Shell.checked(
-            "cd \"\(idtDir)\" && \"\(msidb)\" -d omni.msi -a \"\(cabPath)\"",
+            "cd \"\(idtDir)\" && MSYS2_ARG_CONV_EXCL='*' \"\(msidb)\" -d omni.msi -a \"\(cabWindows)\"",
             step: "msidb.exe cabinet injection")
 
         let outputDir = "\(path)/.build/installers"
@@ -113,24 +144,157 @@ extension WindowsBuilder {
         try stampSummaryInformation(msiPath: output, architecture: architecture,
                                      version: version, packageCode: packageCode)
 
+        let zip = "\(outputDir)/\(target)-\(architecture).zip"
+        try? fm.removeItem(atPath: zip)
+        _ = try Shell.checked(
+            "powershell.exe -NoProfile -NonInteractive -Command \"Compress-Archive -Path '\(stageDir)' -DestinationPath '\(zip)'\"",
+            step: "zipping the app folder")
+
         Console.success("Installer built: \(output)")
         print("   Install with: msiexec /i \"\(output)\" /qn")
         print("   Uninstall with: msiexec /x \(productCode) /qn")
+        Console.success("The same app as a folder: \(zip)")
+        print("   Unzip it anywhere and run \(sanitizedDirName)\\\(exeName); no install or admin rights needed.")
         return output
     }
 
+    /// Copies what the app needs from the build's folder: the .exe, the
+    /// flags, DLLs, and SwiftPM's resource bundles (not its object files,
+    /// modules or debug symbols); then the Swift runtime's DLLs.
+    private func stage(from builtDir: String, exeName: String, into stageDir: String) throws {
+        let fm = FileManager.default
+        for name in try fm.contentsOfDirectory(atPath: builtDir).sorted() {
+            let lower = name.lowercased()
+            let wanted = name == exeName || name == "OmniFlags.json" || lower.hasSuffix(".dll")
+                || lower.hasSuffix(".resources")
+            guard wanted else { continue }
+            try fm.copyItem(atPath: "\(builtDir)/\(name)", toPath: "\(stageDir)/\(name)")
+        }
+        guard let runtime = swiftRuntimeDirectory() else {
+            throw ShellError.failed("building .msi",
+                                    "the Swift runtime (swiftCore.dll) isn't on PATH: the app couldn't start without it")
+        }
+        // The runtime on PATH is the host's; another architecture's must be named.
+        try WindowsBuilder.requireMachine(architecture, of: "\(runtime)\\swiftCore.dll",
+            hint: "set OMNI_SWIFT_RUNTIME to a folder holding the \(architecture) Swift runtime's DLLs")
+        print("   Swift runtime from \(runtime)")
+        for name in try fm.contentsOfDirectory(atPath: runtime).sorted() where name.lowercased().hasSuffix(".dll") {
+            let target = "\(stageDir)/\(name)"
+            if !fm.fileExists(atPath: target) { try fm.copyItem(atPath: "\(runtime)/\(name)", toPath: target) }
+        }
+    }
+
+    /// A PE file's machine type, by the name omni uses for it.
+    static func machine(of file: String) -> String? {
+        guard let handle = FileHandle(forReadingAtPath: file) else { return nil }
+        defer { try? handle.close() }
+        let dos = handle.readData(ofLength: 64)
+        guard dos.count == 64, dos[0] == 0x4D, dos[1] == 0x5A else { return nil }
+        let peOffset = UInt64(dos[60]) | UInt64(dos[61]) << 8 | UInt64(dos[62]) << 16 | UInt64(dos[63]) << 24
+        try? handle.seek(toOffset: peOffset)
+        let header = handle.readData(ofLength: 6)
+        guard header.count == 6, header.prefix(4) == Data([0x50, 0x45, 0, 0]) else { return nil }
+        switch UInt16(header[4]) | UInt16(header[5]) << 8 {
+        case 0x8664: return "x64"
+        case 0xAA64: return "arm64"
+        case 0x014C: return "x86"
+        default: return "unknown"
+        }
+    }
+
+    /// Refuses to package a binary of another architecture than the installer's.
+    static func requireMachine(_ architecture: String, of file: String, hint: String = "") throws {
+        let found = machine(of: file) ?? "unreadable"
+        guard found == architecture else {
+            throw ShellError.failed("building .msi",
+                "\(file) is \(found), but the installer is for \(architecture)" + (hint.isEmpty ? "" : ": \(hint)"))
+        }
+    }
+
+    /// OMNI_SWIFT_RUNTIME, or the folder on PATH holding swiftCore.dll: the toolchain's runtime.
+    private func swiftRuntimeDirectory() -> String? {
+        let environment = ProcessInfo.processInfo.environment
+        if let runtime = environment["OMNI_SWIFT_RUNTIME"], !runtime.isEmpty {
+            return FileManager.default.fileExists(atPath: "\(runtime)\\swiftCore.dll") ? runtime : nil
+        }
+        let path = environment["Path"] ?? environment["PATH"] ?? ""
+        for dir in path.split(separator: ";").map(String.init) where !dir.isEmpty {
+            if FileManager.default.fileExists(atPath: "\(dir)\\swiftCore.dll") { return dir }
+        }
+        return nil
+    }
+
+    /// Every file and folder under `root`, folders before what they hold, by
+    /// relative path with forward slashes.
+    private func stagedTree(_ root: String) throws -> [Staged] {
+        let fm = FileManager.default
+        var staged: [Staged] = []
+        func walk(_ relative: String) throws {
+            let full = relative.isEmpty ? root : "\(root)/\(relative)"
+            for name in try fm.contentsOfDirectory(atPath: full).sorted() {
+                let child = relative.isEmpty ? name : "\(relative)/\(name)"
+                var isDirectory: ObjCBool = false
+                _ = fm.fileExists(atPath: "\(root)/\(child)", isDirectory: &isDirectory)
+                if isDirectory.boolValue {
+                    staged.append(Staged(relative: child, isDirectory: true, size: 0))
+                    try walk(child)
+                } else {
+                    let size = (try? fm.attributesOfItem(atPath: "\(root)/\(child)")[.size] as? Int) ?? 0
+                    staged.append(Staged(relative: child, isDirectory: false, size: size))
+                }
+            }
+        }
+        try walk("")
+        return staged
+    }
+
+    /// Writes the tables, one component per file. Returns each file's key in
+    /// the File table, which is also its name in the cabinet.
     private func writeIdtFiles(
-        into idtDir: String, exeName: String, architecture: String, version: String,
-        productCode: String, componentId: String, exeSize: Int
-    ) throws {
-        let programFilesFolder = architecture == "arm64" ? "ProgramFiles64Folder" : "ProgramFiles64Folder"
+        into idtDir: String, files: [Staged], exeName: String, architecture: String, version: String,
+        productCode: String
+    ) throws -> [String: String] {
+        let programFilesFolder = "ProgramFiles64Folder"
+        // msidbComponentAttributes64bit: the files go in the 64-bit Program Files.
+        let componentAttributes = 256
+        let componentSeed = "\(target)-\(architecture)"
+
+        var directoryRows: [String] = []
+        var directoryIDs: [String: String] = ["": "APP_ROOT"]
+        var componentRows: [String] = []
+        var fileRows: [String] = []
+        var featureRows: [String] = []
+        var keys: [String: String] = [:]
+        var exeKey = "", exeComponent = ""
+        var sequence = 0
+
+        for (index, item) in files.enumerated() {
+            let parent = (item.relative as NSString).deletingLastPathComponent
+            let name = (item.relative as NSString).lastPathComponent
+            let parentID = directoryIDs[parent]!
+            if item.isDirectory {
+                let id = "D\(index)"
+                directoryIDs[item.relative] = id
+                directoryRows.append("\(id)\t\(parentID)\t\(Self.shortName("D", index, name))|\(name)")
+                continue
+            }
+            sequence += 1
+            let key = "F\(index)", component = "C\(index)"
+            keys[item.relative] = key
+            componentRows.append(
+                "\(component)\t\(Guids.component("\(componentSeed)-\(item.relative)"))\t\(parentID)\t\(componentAttributes)\t\t\(key)")
+            fileRows.append("\(key)\t\(component)\t\(Self.shortName("F", index, name))|\(name)\t\(item.size)\t\t\t512\t\(sequence)")
+            featureRows.append("Complete\t\(component)")
+            if item.relative == exeName { exeKey = key; exeComponent = component }
+        }
+        guard !exeKey.isEmpty else { throw ShellError.failed("building .msi", "\(exeName) wasn't staged") }
 
         let tables: [(String, String)] = [
             ("Property", """
             Property\tValue
             s72\tl0
             Property\tProperty
-            UpgradeCode\t\(Guids.upgradeCode)
+            UpgradeCode\t\(Guids.upgradeCode(target))
             Manufacturer\tomni-app
             ProductName\t\(target)
             ProductLanguage\t1033
@@ -144,21 +308,19 @@ extension WindowsBuilder {
             Directory\tDirectory
             TARGETDIR\t\tSourceDir
             \(programFilesFolder)\tTARGETDIR\t.
-            APP_ROOT\t\(programFilesFolder)\t\(sanitizedDirName)
+            APP_ROOT\t\(programFilesFolder)\t\(Self.shortName("A", 0, sanitizedDirName))|\(sanitizedDirName)
             ProgramMenuFolder\tTARGETDIR\t.
-            """),
+            """ + directoryRows.map { "\n" + $0 }.joined()),
             ("Component", """
             Component\tComponentId\tDirectory_\tAttributes\tCondition\tKeyPath
             s72\tS38\ts72\ti2\tS255\tS72
             Component\tComponent
-            AppComponent\t\(componentId)\tAPP_ROOT\t0\t\tAppExe
-            """),
+            """ + componentRows.map { "\n" + $0 }.joined()),
             ("File", """
             File\tComponent_\tFileName\tFileSize\tVersion\tLanguage\tAttributes\tSequence
             s72\ts72\tl255\ti4\tS72\tS20\tI2\ti2
             File\tFile
-            AppExe\tAppComponent\t\(exeName)\t\(exeSize)\t\t\t512\t1
-            """),
+            """ + fileRows.map { "\n" + $0 }.joined()),
             ("Feature", """
             Feature\tFeature_Parent\tTitle\tDescription\tDisplay\tLevel\tDirectory_\tAttributes
             s38\tS38\tL64\tL255\tI2\ti2\tS72\ti4
@@ -169,25 +331,24 @@ extension WindowsBuilder {
             Feature_\tComponent_
             s38\ts72
             FeatureComponents\tFeature_\tComponent_
-            Complete\tAppComponent
-            """),
+            """ + featureRows.map { "\n" + $0 }.joined()),
             ("Media", """
             DiskId\tLastSequence\tDiskPrompt\tCabinet\tVolumeLabel\tSource
             i2\ti2\tL64\tS255\tS32\tS72
             Media\tDiskId
-            1\t1\t\t#omni.cab\t\t
+            1\t\(sequence)\t\t#omni.cab\t\t
             """),
             ("Shortcut", """
             Shortcut\tDirectory_\tName\tComponent_\tTarget\tArguments\tDescription\tHotkey\tIcon_\tIconIndex\tShowCmd\tWkDir
             s38\ts72\tl128\ts72\ts72\tL255\tL255\tI2\tS72\tI2\tI2\tS72
             Shortcut\tShortcut
-            AppShortcut\tProgramMenuFolder\t\(target)\tAppComponent\t[#AppExe]\t\t\t\t\t\t3\tAPP_ROOT
+            AppShortcut\tProgramMenuFolder\t\(Self.shortName("S", 0, target))|\(target)\t\(exeComponent)\t[#\(exeKey)]\t\t\t\t\t\t3\tAPP_ROOT
             """),
             ("Upgrade", """
             UpgradeCode\tVersionMin\tVersionMax\tLanguage\tAttributes\tRemove\tActionProperty
             s72\tS20\tS20\tS20\ti4\tS255\ts72
             Upgrade\tUpgradeCode\tVersionMin\tVersionMax\tLanguage\tAttributes
-            \(Guids.upgradeCode)\t0.0.0\t\(version)\t1033\t257\t\tOLDPRODUCTS
+            \(Guids.upgradeCode(target))\t0.0.0\t\(version)\t1033\t257\t\tOLDPRODUCTS
             """),
             ("InstallExecuteSequence", """
             Action\tCondition\tSequence
@@ -226,8 +387,21 @@ extension WindowsBuilder {
         ]
 
         for (name, content) in tables {
-            try content.write(toFile: "\(idtDir)/\(name).idt", atomically: true, encoding: .ascii)
+            // Each row ends in a line break, the last too: without one msidb
+            // drops a last row's empty trailing fields (Media: error 2216).
+            try (content + "\r\n").write(toFile: "\(idtDir)/\(name).idt", atomically: true, encoding: .ascii)
         }
+        return keys
+    }
+
+    /// An 8.3 name for the short|long pair Windows Installer wants when a
+    /// name isn't one already: a letter and the row's number, and the
+    /// extension cut to three letters. Unique in its folder because the
+    /// number is.
+    static func shortName(_ letter: String, _ index: Int, _ long: String) -> String {
+        let ext = (long as NSString).pathExtension.uppercased().filter { $0.isLetter || $0.isNumber }.prefix(3)
+        let stem = letter + String(index)
+        return ext.isEmpty ? stem : "\(stem).\(ext)"
     }
 
     private var sanitizedDirName: String {
@@ -235,17 +409,26 @@ extension WindowsBuilder {
     }
 
     private func findSdkTool(_ name: String) -> String? {
-        if let onPath = try? Shell.run("which \(name) 2>/dev/null"), !onPath.isEmpty {
-            return onPath
-        }
+        if let onPath = try? WindowsBuilder.findOnPath(name) { return onPath }
+        // <root>\<SDK version>\<arch>\<tool>, newest SDK first; any arch runs
+        // (x86 everywhere). By name without case: the SDK ships MsiDb.exe.
+        let fm = FileManager.default
         let roots = [
             "C:\\Program Files (x86)\\Windows Kits\\10\\bin",
             "C:\\Program Files\\Windows Kits\\10\\bin"
         ]
         for root in roots {
-            if let found = try? Shell.run(
-                "find \"\(root)\" -name \"\(name)\" 2>/dev/null | sort -r | head -1"), !found.isEmpty {
-                return found
+            let versions = ((try? fm.contentsOfDirectory(atPath: root)) ?? [])
+                .filter { $0.first?.isNumber == true }
+                .sorted { $0.compare($1, options: .numeric) == .orderedDescending }
+            for version in versions {
+                for arch in [WindowsBuilder.hostArchitecture, "x64", "x86"] {
+                    let dir = "\(root)\\\(version)\\\(arch)"
+                    if let file = (try? fm.contentsOfDirectory(atPath: dir))?
+                        .first(where: { $0.lowercased() == name.lowercased() }) {
+                        return "\(dir)\\\(file)"
+                    }
+                }
             }
         }
         return nil
@@ -280,7 +463,8 @@ extension WindowsBuilder {
         defer { try? FileManager.default.removeItem(atPath: scriptPath) }
 
         _ = try Shell.checked(
-            "powershell.exe -NoProfile -NonInteractive -File \"\(scriptPath)\"",
+            // Bypass, for this process only: Windows' default policy refuses to run any script file.
+            "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"\(scriptPath)\"",
             step: "stamping Summary Information Stream")
     }
 }
