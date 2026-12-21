@@ -1,6 +1,7 @@
 #if os(Windows)
 import Foundation
 import WinSDK
+import CWindows
 
 /// ActionMenu on Windows: a native popup menu at the cursor (TrackPopupMenu),
 /// so a row's actions float above the table instead of unfolding inside a
@@ -29,7 +30,13 @@ struct ActionMenuWindows: View {
         if let owner { SetForegroundWindow(owner) }
         let flags = UINT(TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | TPM_RIGHTALIGN | TPM_TOPALIGN)
         guard let track = ActionMenuWindows.trackPopupMenu else { return }
-        let chosen = Int(track(menu, flags, cursor.x, cursor.y, 0, owner, nil))
+        // On 32-bit x86 it's __stdcall, and a Swift function pointer is __cdecl.
+        #if arch(i386)
+        let chosen = Int(omni_win_call_track_popup_menu(unsafeBitCast(track, to: UnsafeMutableRawPointer.self), menu, flags,
+                                                        Int32(cursor.x), Int32(cursor.y), 0, owner, nil))
+        #else
+        let chosen = Int(track(menu, flags, Int32(cursor.x), Int32(cursor.y), 0, owner, nil))
+        #endif
         guard chosen > 0, chosen <= items.count else { return }
         items[chosen - 1].action()
     }

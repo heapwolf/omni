@@ -13,6 +13,20 @@ import CWindows
 enum Win32 {
     static let instance: HINSTANCE? = GetModuleHandleW(nil)
 
+    /// A window procedure Windows can call. On 32-bit x86 Windows calls it as
+    /// __stdcall and Swift made it __cdecl, so it's a forwarder from
+    /// CWinCallbacks; elsewhere `proc` itself. Each call site has its own slot.
+    nonisolated static func windowProcedure(_ proc: WNDPROC, slot: Int32) -> WNDPROC {
+        #if arch(i386)
+        guard let forwarder = omni_win_wndproc(slot, unsafeBitCast(proc, to: UnsafeMutableRawPointer.self)) else {
+            fatalError("no window procedure slot \(slot)")
+        }
+        return unsafeBitCast(forwarder, to: WNDPROC.self)
+        #else
+        return proc
+        #endif
+    }
+
     /// UTF-16, NUL-terminated, for the W functions.
     static func wide(_ string: String) -> [WCHAR] { Array(string.utf16) + [0] }
 

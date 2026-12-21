@@ -13,6 +13,7 @@
 #if os(Windows)
 import Foundation
 import WinSDK
+import CWindows
 
 /// The shade behind a sheet: a window of its own, translucent black over the
 /// owner's client area. Painted into the owner instead, it went under the
@@ -26,12 +27,13 @@ final class WinDim {
         let name = Win32.wide("OmniSheetDim")
         var wc = WNDCLASSEXW()
         wc.cbSize = UINT(MemoryLayout<WNDCLASSEXW>.size)
-        wc.lpfnWndProc = { hwnd, message, wParam, lParam in
+        let proc: WNDPROC = { hwnd, message, wParam, lParam in
             // Clicks on the shade are swallowed, and don't activate it: the
             // window behind stays enabled for its frame (resize, move), not its content.
             if message == UINT(WM_MOUSEACTIVATE) { return LRESULT(4) } // MA_NOACTIVATEANDEAT
             return DefWindowProcW(hwnd, message, wParam, lParam)
         }
+        wc.lpfnWndProc = Win32.windowProcedure(proc, slot: 1)
         wc.hInstance = Win32.instance
         wc.hbrBackground = GetStockObject(BLACK_BRUSH)?.assumingMemoryBound(to: HBRUSH__.self)
         name.withUnsafeBufferPointer { buffer in
@@ -45,7 +47,7 @@ final class WinDim {
         // Layered for the alpha, never activated; it takes the clicks meant for
         // the content behind it.
         let ex = DWORD(WS_EX_LAYERED) | DWORD(WS_EX_NOACTIVATE) | DWORD(WS_EX_TOOLWINDOW)
-        let popup = DWORD(bitPattern: Int32(bitPattern: 0x8000_0000)) // WS_POPUP
+        let popup = DWORD(0x8000_0000) // WS_POPUP
         guard let made = WinDim.className.withUnsafeBufferPointer({ name in
             CreateWindowExW(ex, name.baseAddress, nil, popup, 0, 0, 0, 0, owner.hwnd, nil, Win32.instance, nil)
         }) else { return nil }
@@ -59,7 +61,7 @@ final class WinDim {
         GetClientRect(owner.hwnd, &rect)
         var origin = POINT(x: rect.left, y: rect.top)
         ClientToScreen(owner.hwnd, &origin)
-        SetWindowPos(hwnd, nil, origin.x, origin.y, rect.right - rect.left, rect.bottom - rect.top,
+        SetWindowPos(hwnd, nil, Int32(origin.x), Int32(origin.y), Int32(rect.right - rect.left), Int32(rect.bottom - rect.top),
                      UINT(SWP_NOACTIVATE | SWP_NOZORDER))
         ShowWindow(hwnd, SW_SHOWNOACTIVATE)
         // The sheet above the shade: both are owned by the window, so put the
@@ -146,7 +148,7 @@ final class WinSheet {
         let h = min(max(height, 120), maxHeight)
         var origin = POINT(x: LONG(((area.width - width) / 2) * owner.scale), y: LONG(((area.height - h) / 2) * owner.scale))
         ClientToScreen(owner.hwnd, &origin)
-        SetWindowPos(surface.hwnd, nil, origin.x, origin.y, Int32(width * owner.scale), Int32(h * owner.scale),
+        SetWindowPos(surface.hwnd, nil, Int32(origin.x), Int32(origin.y), Int32(width * owner.scale), Int32(h * owner.scale),
                      UINT(SWP_NOZORDER | SWP_NOACTIVATE))
         dim?.cover(owner, below: surface.hwnd)
         surface.setNeedsLayout()
@@ -210,6 +212,18 @@ enum WinAlert {
         return unsafeBitCast(symbol, to: TaskDialogIndirect.self)
     }()
 
+    /// Calls it, nil if there's none: on 32-bit x86 through CWinCallbacks, as
+    /// it's __stdcall there and a Swift function pointer is __cdecl.
+    static func callTaskDialog(_ config: UnsafePointer<TASKDIALOGCONFIG>, _ pressed: UnsafeMutablePointer<Int32>) -> HRESULT? {
+        guard let taskDialogIndirect else { return nil }
+        #if arch(i386)
+        return HRESULT(omni_win_call_task_dialog_indirect(unsafeBitCast(taskDialogIndirect, to: UnsafeMutableRawPointer.self),
+                                                          config, pressed, nil, nil))
+        #else
+        return taskDialogIndirect(config, pressed, nil, nil)
+        #endif
+    }
+
     /// The index of the action chosen, or nil if it was cancelled with none.
     static func run(title: String, message: String?, actions: [AlertAction], owner: WinSurface?) -> Int? {
         var strings: [UnsafeMutablePointer<WCHAR>] = []
@@ -242,8 +256,7 @@ enum WinAlert {
             config.cButtons = UINT(buffer.count)
             config.pButtons = UnsafePointer(buffer.baseAddress)
             config.nDefaultButton = Int32(100 + (actions.firstIndex { $0.role != .cancel } ?? 0))
-            guard let taskDialog = WinAlert.taskDialogIndirect else { return -1 }
-            return taskDialog(&config, &pressed, nil, nil)
+            return WinAlert.callTaskDialog(&config, &pressed) ?? -1
         }
         // No task dialog (Common Controls 5): the cancel action, as if dismissed.
         guard result >= 0 else { return cancelIndex }

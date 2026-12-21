@@ -29,11 +29,11 @@ private struct TwoLabels: View {
     }
 }
 
-final class iOSRenderTests: XCTestCase {
+@MainActor private func labelText(_ view: NativeView?) -> String? {
+    (view as? UILabel)?.text
+}
 
-    private func labelText(_ view: NativeView?) -> String? {
-        (view as? UILabel)?.text
-    }
+final class iOSRenderTests: XCTestCase {
 
     func testTextProducesAUILabelCarryingItsString() {
         MainActor.assumeIsolated {

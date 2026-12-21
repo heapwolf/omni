@@ -136,17 +136,17 @@ open class WinControl {
         let rect = RECT(left: LONG((full.x * scale).rounded()), top: LONG((full.y * scale).rounded()),
                         right: LONG((full.maxX * scale).rounded()), bottom: LONG((full.maxY * scale).rounded()))
         if lastRect.map({ $0.left != rect.left || $0.top != rect.top || $0.right != rect.right || $0.bottom != rect.bottom }) ?? true {
-            SetWindowPos(hwnd, nil, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top,
+            SetWindowPos(hwnd, nil, Int32(rect.left), Int32(rect.top), Int32(rect.right - rect.left), Int32(rect.bottom - rect.top),
                          UINT(SWP_NOZORDER | SWP_NOACTIVATE))
             lastRect = rect
             sized()
         }
         // Partly scrolled out: only the visible part shows.
         if visible != full {
-            let region = CreateRectRgn(LONG(((visible.x - full.x) * scale).rounded()),
-                                       LONG(((visible.y - full.y) * scale).rounded()),
-                                       LONG(((visible.maxX - full.x) * scale).rounded()),
-                                       LONG(((visible.maxY - full.y) * scale).rounded()))
+            let region = CreateRectRgn(Int32(((visible.x - full.x) * scale).rounded()),
+                                       Int32(((visible.y - full.y) * scale).rounded()),
+                                       Int32(((visible.maxX - full.x) * scale).rounded()),
+                                       Int32(((visible.maxY - full.y) * scale).rounded()))
             SetWindowRgn(hwnd, region, true)
         } else {
             SetWindowRgn(hwnd, nil, true)
@@ -207,7 +207,12 @@ open class WinControl {
                 return control.handle(message, wParam, lParam)
             }
         }
+        // 32-bit Windows has no SetWindowLongPtrW: there it's a C macro for SetWindowLongW.
+        #if arch(i386)
+        let previous = SetWindowLongW(hwnd, GWLP_WNDPROC, unsafeBitCast(Win32.windowProcedure(proc, slot: 2), to: LONG_PTR.self))
+        #else
         let previous = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, unsafeBitCast(proc, to: LONG_PTR.self))
+        #endif
         previousProc = unsafeBitCast(previous, to: WNDPROC.self)
     }
 

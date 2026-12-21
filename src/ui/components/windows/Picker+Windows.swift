@@ -37,7 +37,7 @@ final class WinCombo: WinControl {
 
     private func applySelection() {
         guard let hwnd else { return }
-        SendMessageW(hwnd, UINT(CB_SETCURSEL), WPARAM(bitPattern: Int64(selected)), 0)
+        SendMessageW(hwnd, UINT(CB_SETCURSEL), WPARAM(truncatingIfNeeded: selected), 0)
     }
 
     override func command(_ code: Int) {

@@ -53,6 +53,39 @@ extension SheetState {
         (host as? OmniRootView)?.scheduleBleedRefresh()
     }
 
+    /// Dismisses the sheet and unmounts its content after the current render.
+    /// Dismissing inside the render hung iOS when a field had focus.
+    /// Ends editing first, so focus bindings update before the content goes.
+    /// Dismisses through the presenter: if the sheet shows an alert,
+    /// `controller.dismiss` closes only the alert.
+    /// Does nothing if the sheet is gone, not shown yet, or closing with the
+    /// sheet under it.
+    @MainActor func dismiss() {
+        let controller = sheetController
+        let node = sheetNode
+        sheetController = nil
+        delegateProxy = nil
+        sheetNode = nil
+        Engine.afterRender {
+            if let controller, let presenter = controller.presentingViewController,
+               !Self.isLeaving(controller) {
+                controller.viewIfLoaded?.endEditing(true)
+                presenter.dismiss(animated: true)
+            }
+            node?.unmount()
+        }
+    }
+
+    /// True if `controller`, or any controller under it, is being dismissed.
+    @MainActor private static func isLeaving(_ controller: UIViewController) -> Bool {
+        var current: UIViewController? = controller
+        while let c = current {
+            if c.isBeingDismissed { return true }
+            current = c.presentingViewController
+        }
+        return false
+    }
+
     @MainActor func holdMinimumHeight(of content: UIView, in host: UIView) {
         let width = host.bounds.width > 0 ? host.bounds.width : host.window?.bounds.width ?? UIScreen.main.bounds.width
         let insets = host.safeAreaInsets
@@ -514,9 +547,7 @@ public struct SheetModifierView<SheetContent: View>: NativeComponent {
                 state.sheetOverlay?.dismiss()
                 state.sheetOverlay = nil
             #elseif os(iOS)
-                state.sheetController?.dismiss(animated: true)
-                state.sheetController = nil
-                state.delegateProxy = nil
+                state.dismiss()
             #elseif os(Windows)
                 state.sheet?.dismiss()
                 state.sheet = nil
@@ -544,11 +575,7 @@ public struct SheetModifierView<SheetContent: View>: NativeComponent {
         guard let state = objc_getAssociatedObject(view, &sheetKey) as? SheetState,
               state.isPresented else { return }
         state.isPresented = false
-        state.sheetController?.dismiss(animated: true)
-        state.sheetController = nil
-        state.delegateProxy = nil
-        state.sheetNode?.unmount()
-        state.sheetNode = nil
+        state.dismiss()
         #elseif os(macOS)
         guard let state = objc_getAssociatedObject(view, &sheetKey) as? SheetState,
               state.isPresented else { return }

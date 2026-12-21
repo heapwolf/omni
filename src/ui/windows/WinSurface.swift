@@ -46,7 +46,7 @@ public final class WinSurface {
         var wc = WNDCLASSEXW()
         wc.cbSize = UINT(MemoryLayout<WNDCLASSEXW>.size)
         wc.style = UINT(CS_DBLCLKS)
-        wc.lpfnWndProc = { hwnd, message, wParam, lParam in
+        let proc: WNDPROC = { hwnd, message, wParam, lParam in
             MainActor.assumeIsolated {
                 guard let hwnd else { return 0 }
                 if let surface = WinSurface.all[hwnd] {
@@ -55,6 +55,7 @@ public final class WinSurface {
                 return DefWindowProcW(hwnd, message, wParam, lParam)
             }
         }
+        wc.lpfnWndProc = Win32.windowProcedure(proc, slot: 0)
         wc.hInstance = Win32.instance
         wc.hCursor = Win32.arrowCursor
         // Our own icon, if the build embedded one (resource 1); else Windows'.
@@ -73,7 +74,7 @@ public final class WinSurface {
         let systemScale = Double(GetDpiForSystem()) / 96
         var style = DWORD(WS_OVERLAPPEDWINDOW) | DWORD(WS_CLIPCHILDREN)
         if !resizable { style &= ~(DWORD(WS_THICKFRAME) | DWORD(WS_MAXIMIZEBOX)) }
-        if popup { style = DWORD(bitPattern: Int32(bitPattern: 0x8000_0000)) | DWORD(WS_CLIPCHILDREN) } // WS_POPUP
+        if popup { style = DWORD(0x8000_0000) | DWORD(WS_CLIPCHILDREN) } // WS_POPUP
         let made = CreateWindowExW(popup ? DWORD(WS_EX_TOOLWINDOW) : 0, WinSurface.className, Win32.wide(title), style,
                                    Int32(bitPattern: 0x8000_0000), Int32(bitPattern: 0x8000_0000), // CW_USEDEFAULT
                                    Int32(width * systemScale), Int32(height * systemScale),
@@ -92,7 +93,7 @@ public final class WinSurface {
         var rect = RECT(left: 0, top: 0, right: LONG(width * scale), bottom: LONG(height * scale))
         _ = AdjustWindowRectExForDpi(&rect, DWORD(GetWindowLongW(hwnd, GWL_STYLE)), false,
                                      DWORD(GetWindowLongW(hwnd, GWL_EXSTYLE)), GetDpiForWindow(hwnd))
-        SetWindowPos(hwnd, nil, 0, 0, rect.right - rect.left, rect.bottom - rect.top,
+        SetWindowPos(hwnd, nil, 0, 0, Int32(rect.right - rect.left), Int32(rect.bottom - rect.top),
                      UINT(SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE))
     }
 
@@ -465,8 +466,8 @@ public final class WinSurface {
         case WM_DPICHANGED:
             scale = Double(Win32.hiword(UInt64(wParam))) / 96
             if let suggested = UnsafePointer<RECT>(bitPattern: Int(lParam))?.pointee {
-                SetWindowPos(hwnd, nil, suggested.left, suggested.top, suggested.right - suggested.left,
-                             suggested.bottom - suggested.top, UINT(SWP_NOZORDER | SWP_NOACTIVATE))
+                SetWindowPos(hwnd, nil, Int32(suggested.left), Int32(suggested.top), Int32(suggested.right - suggested.left),
+                             Int32(suggested.bottom - suggested.top), UINT(SWP_NOZORDER | SWP_NOACTIVATE))
             }
             root?.forEachInSubtree { $0.control?.refreshFont() }
             setNeedsLayout()

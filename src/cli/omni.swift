@@ -131,7 +131,7 @@ struct Package: ParsableCommand {
 
     @OptionGroup var flagOptions: FlagOptions
 
-    @Option(name: .long, help: "Installer architecture — linux: amd64/arm64 (default amd64/x86_64); windows: x64/arm64 (default x64).")
+    @Option(name: .long, help: "Installer architecture — linux: amd64/arm64 (default amd64/x86_64); windows: x64/arm64/x86 (default x64).")
     var arch: String = ""
 
     @OptionGroup var identityOptions: IdentityOptions

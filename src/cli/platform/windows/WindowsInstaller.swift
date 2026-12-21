@@ -254,9 +254,12 @@ extension WindowsBuilder {
         into idtDir: String, files: [Staged], exeName: String, architecture: String, version: String,
         productCode: String
     ) throws -> [String: String] {
-        let programFilesFolder = "ProgramFiles64Folder"
-        // msidbComponentAttributes64bit: the files go in the 64-bit Program Files.
-        let componentAttributes = 256
+        // A 64-bit app's files go in the 64-bit Program Files
+        // (msidbComponentAttributes64bit); a 32-bit one's in Program Files (x86)
+        // on 64-bit Windows, and Program Files on 32-bit Windows.
+        let is32Bit = architecture == "x86"
+        let programFilesFolder = is32Bit ? "ProgramFilesFolder" : "ProgramFiles64Folder"
+        let componentAttributes = is32Bit ? 0 : 256
         let componentSeed = "\(target)-\(architecture)"
 
         var directoryRows: [String] = []
@@ -437,7 +440,8 @@ extension WindowsBuilder {
     private func stampSummaryInformation(
         msiPath: String, architecture: String, version: String, packageCode: String
     ) throws {
-        let platform = architecture == "arm64" ? "Arm64" : "x64"
+        // "Intel" is 32-bit x86: the one package 32-bit Windows can install.
+        let platform = architecture == "arm64" ? "Arm64" : architecture == "x86" ? "Intel" : "x64"
         let template = "\(platform);1033"
         let minSchema = architecture == "arm64" ? 500 : 200
 

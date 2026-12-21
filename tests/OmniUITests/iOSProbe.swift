@@ -3,7 +3,7 @@ import UIKit
 @testable import OmniUI
 
 
-func labels(in view: NativeView) -> [String] {
+@MainActor func labels(in view: NativeView) -> [String] {
     var found: [String] = []
     if let label = view as? UILabel, let text = label.text {
         found.append(text)
@@ -13,7 +13,7 @@ func labels(in view: NativeView) -> [String] {
     return found + view.subviews.flatMap { labels(in: $0) }
 }
 
-func button(titled title: String, in view: NativeView) -> UIButton? {
+@MainActor func button(titled title: String, in view: NativeView) -> UIButton? {
     if let button = view as? UIButton, button.title(for: .normal) == title {
         return button
     }
@@ -23,7 +23,7 @@ func button(titled title: String, in view: NativeView) -> UIButton? {
     return nil
 }
 
-func widgetCount(in view: NativeView) -> Int {
+@MainActor func widgetCount(in view: NativeView) -> Int {
     1 + view.subviews.reduce(0) { $0 + widgetCount(in: $1) }
 }
 #endif

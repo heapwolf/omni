@@ -30,11 +30,16 @@ public struct WindowsBuilder {
     }
 
     /// The architectures a Windows build can target.
-    static let architectures = ["x64", "arm64"]
+    /// x86 is 32-bit Windows (and 32-bit apps on 64-bit Windows).
+    static let architectures = ["x64", "arm64", "x86"]
 
     /// The Swift target triple for `architecture`.
     static func triple(_ architecture: String) -> String {
-        architecture == "arm64" ? "aarch64-unknown-windows-msvc" : "x86_64-unknown-windows-msvc"
+        switch architecture {
+        case "arm64": return "aarch64-unknown-windows-msvc"
+        case "x86": return "i686-unknown-windows-msvc"
+        default: return "x86_64-unknown-windows-msvc"
+        }
     }
 
     var isCrossBuild: Bool { architecture != WindowsBuilder.hostArchitecture }
@@ -104,6 +109,13 @@ public struct WindowsBuilder {
             print("   Building without WebView2 — WebView will report that this machine has no engine.")
         }
         if let icon = try iconResource(name: product) { arguments += ["-Xlinker", icon] }
+        // SwiftPM renames an executable's main to <module>_main and links with
+        // /ALTERNATENAME:main=<module>_main; on 32-bit x86 C names carry a
+        // leading underscore, so that alias never matches and _main is undefined.
+        if architecture == "x86" {
+            let module = try entryModule(swift: swift, product: product)
+            arguments += ["-Xlinker", "/ALTERNATENAME:_main=_\(module)_main"]
+        }
 
         let result = try Shell.exec(swift, arguments, quiet: false)
         guard result.status == 0 else {
@@ -132,6 +144,23 @@ public struct WindowsBuilder {
             throw ExitCode.failure
         }
         return "\(dir)/\(product).exe"
+    }
+
+    /// The module SwiftPM names an executable product's entry point after: its
+    /// executable target's, as an identifier ("My-App" is My_App).
+    private func entryModule(swift: String, product: String) throws -> String {
+        var target = product
+        let dump = try Shell.exec(swift, ["package", "--package-path", path, "dump-package"])
+        if dump.status == 0, let start = dump.output.firstIndex(of: "{"),
+           let json = try? JSONSerialization.jsonObject(with: Data(dump.output[start...].utf8)) as? [String: Any],
+           let products = json["products"] as? [[String: Any]],
+           let match = products.first(where: { $0["name"] as? String == product }),
+           let targets = match["targets"] as? [String] {
+            let declared = (json["targets"] as? [[String: Any]]) ?? []
+            let executables = Set(declared.filter { $0["type"] as? String == "executable" }.compactMap { $0["name"] as? String })
+            target = targets.first(where: executables.contains) ?? targets.first ?? product
+        }
+        return String(target.map { $0.isLetter || $0.isNumber || $0 == "_" ? $0 : "_" })
     }
 
     /// `-o`'s product, or the package's one executable when `-o` was left at its default.

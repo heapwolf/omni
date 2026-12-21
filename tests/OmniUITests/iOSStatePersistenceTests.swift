@@ -4,11 +4,10 @@ import UIKit
 @testable import OmniUI
 
 
-// Qualified: on Apple platforms "ObservableObject"/"Published" are ambiguous
-// between Combine's and OmniUI's own same-named declarations.
+// Combine's, via Foundation. OmniUI has its own only off Apple platforms.
 @MainActor
-private final class Model: OmniUI.ObservableObject {
-    @OmniUI.Published var value = 0
+private final class Model: ObservableObject {
+    @Published var value = 0
     static var allocations = 0
     init() { Model.allocations += 1 }
 }
@@ -49,11 +48,11 @@ private struct ModelParent: View {
     }
 }
 
-final class iOSStatePersistenceTests: XCTestCase {
+@MainActor private func labelText(_ view: NativeView?) -> String? {
+    (view as? UILabel)?.text
+}
 
-    private func labelText(_ view: NativeView?) -> String? {
-        (view as? UILabel)?.text
-    }
+final class iOSStatePersistenceTests: XCTestCase {
 
     func testChildStateSurvivesAParentRerender() {
         MainActor.assumeIsolated {
