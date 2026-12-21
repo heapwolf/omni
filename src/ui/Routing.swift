@@ -211,6 +211,51 @@ public class SheetState {
         }
         presenter.present(vc, animated: true)
     }
+
+    /// Closes a sheet, its keyboard first, then runs `after` (the content's
+    /// unmount). Done a turn later, outside the render that closed it: ending
+    /// editing inside that render had the field's focus binding start another
+    /// render, and the app hung with the sheet on screen.
+    @MainActor static func dismiss(_ vc: UIViewController, after: @escaping @MainActor () -> Void) {
+        DispatchQueue.main.async {
+            guard let view = vc.viewIfLoaded, view.window != nil, hasFirstResponder(view) else {
+                vc.dismiss(animated: true)
+                after()
+                return
+            }
+            let pending = PendingDismissal(vc, after: after)
+            pending.observer = NotificationCenter.default.addObserver(
+                forName: UIResponder.keyboardDidHideNotification, object: nil, queue: .main
+            ) { _ in MainActor.assumeIsolated { pending.close() } }
+            view.endEditing(true)
+            // No keyboard to wait for (a hardware one), or its notice never came.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { pending.close() }
+        }
+    }
+
+    @MainActor private final class PendingDismissal {
+        let vc: UIViewController
+        let after: @MainActor () -> Void
+        var observer: NSObjectProtocol?
+        private var isDone = false
+
+        init(_ vc: UIViewController, after: @escaping @MainActor () -> Void) {
+            self.vc = vc
+            self.after = after
+        }
+
+        func close() {
+            guard !isDone else { return }
+            isDone = true
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+            vc.dismiss(animated: true)
+            after()
+        }
+    }
+
+    @MainActor private static func hasFirstResponder(_ view: UIView) -> Bool {
+        view.isFirstResponder || view.subviews.contains { hasFirstResponder($0) }
+    }
 }
 #endif
 
@@ -514,7 +559,13 @@ public struct SheetModifierView<SheetContent: View>: NativeComponent {
                 state.sheetOverlay?.dismiss()
                 state.sheetOverlay = nil
             #elseif os(iOS)
-                state.sheetController?.dismiss(animated: true)
+                let node = state.sheetNode
+                state.sheetNode = nil
+                if let controller = state.sheetController {
+                    Presenting.dismiss(controller) { node?.unmount() }
+                } else {
+                    node?.unmount()
+                }
                 state.sheetController = nil
                 state.delegateProxy = nil
             #elseif os(Windows)
@@ -544,11 +595,15 @@ public struct SheetModifierView<SheetContent: View>: NativeComponent {
         guard let state = objc_getAssociatedObject(view, &sheetKey) as? SheetState,
               state.isPresented else { return }
         state.isPresented = false
-        state.sheetController?.dismiss(animated: true)
+        let node = state.sheetNode
+        state.sheetNode = nil
+        if let controller = state.sheetController {
+            Presenting.dismiss(controller) { node?.unmount() }
+        } else {
+            node?.unmount()
+        }
         state.sheetController = nil
         state.delegateProxy = nil
-        state.sheetNode?.unmount()
-        state.sheetNode = nil
         #elseif os(macOS)
         guard let state = objc_getAssociatedObject(view, &sheetKey) as? SheetState,
               state.isPresented else { return }
