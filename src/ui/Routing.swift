@@ -502,7 +502,7 @@ public struct SheetModifierView<SheetContent: View>: NativeComponent {
         } else if shouldShow && state.isPresented {
             // State changed while the sheet is open.
             if let node = state.sheetNode {
-                node.view = sheetContent()
+                node.adopt(sheetContent())
                 Engine.render(node)
                 #if os(macOS)
                 // A render that replaced the content's view: the sheet shows the new one.
